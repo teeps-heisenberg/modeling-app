@@ -1,3 +1,4 @@
+import type { NavigationDecision } from '@src/registry/contracts/router'
 import type { AreaAutomation } from '@src/lib/workspaces/areaAutomation'
 import type { ReadonlySignal } from '@preact/signals-core'
 import type { CustomIconName } from '@src/components/CustomIcon'
@@ -63,7 +64,7 @@ type Navigation = {
   publish: typeof projectWorkspaceHref
 }
 export type ProjectSwitchGuardService = {
-  beforeSwitch: (from: string, to: string) => Promise<boolean> | undefined
+  beforeSwitch: (from: string, to: string) => NavigationDecision | undefined
 }
 
 export const {

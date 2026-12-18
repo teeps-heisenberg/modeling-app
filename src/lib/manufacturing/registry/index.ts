@@ -80,7 +80,7 @@ const account = factory({
               toast.error(
                 'Finish the current manufacturing request before switching projects.'
               )
-              return Promise.resolve(false)
+              return Promise.resolve(undefined)
             }
             if (!hasSubmissionChanges(draft)) {
               account.draft.value = {}
@@ -90,14 +90,13 @@ const account = factory({
               source: part?.source,
               switching: true,
             }).then((discard) => {
-              if (
-                !discard ||
-                state.peek() !== value ||
-                !account.canReplace(draft)
-              )
-                return false
-              account.draft.value = {}
-              return true
+              if (!discard) return
+              return () => {
+                if (state.peek() !== value || !account.canReplace(draft))
+                  return false
+                account.draft.value = {}
+                return true
+              }
             })
           },
         }),

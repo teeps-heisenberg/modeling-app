@@ -2648,6 +2648,16 @@ describe('project screen', () => {
       ).toBe('other.kcl')
     )
     expect(screen.queryByRole('dialog', dialog)).toBeNull()
+    const chooseWorkspace = (workspace: string) =>
+      act(async () => {
+        await tabs.selection.peek()?.select(workspace)
+      })
+    await chooseWorkspace('modeling')
+    expect(tabs.selection.peek()?.workspace.label).toBe('Design')
+    expect(screen.queryByRole('dialog', dialog)).toBeNull()
+    expect(account.draft.peek()).toBe(draft)
+    await chooseWorkspace('manufacture-kcl')
+    expect(account.draft.peek()).toBe(draft)
     const location = router.state.location
     const open = async () => {
       act(() => {
@@ -2664,7 +2674,7 @@ describe('project screen', () => {
           ([{ params }]) => params.path === plate.contents.path
         )
       ).toBe(false)
-      expect(router.state.location).toBe(location)
+      expect(router.state.location).toEqual(location)
       expect(projects.currentSession.peek()).toBe(opening)
       expect(tabs.activeId.peek()).toBe(tabId)
       expect(account.draft.peek()).toBe(draft)
@@ -2676,6 +2686,14 @@ describe('project screen', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', dialog)).toBeNull())
     expectUnchanged()
 
+    const stale = await open()
+    await act(() => router.navigate(-1))
+    fireEvent.click(
+      within(stale).getByRole('button', { name: 'Discard and continue' })
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog', dialog)).toBeNull())
+    expect(account.draft.peek()).toBe(draft)
+    await act(() => router.navigate(1))
     const confirm = await open()
     expectUnchanged()
     fireEvent.click(

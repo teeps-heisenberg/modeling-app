@@ -122,14 +122,17 @@ export function createTabActions(
             router.location.peek().pathname,
             new URL(neighbor.href, 'https://app.zoo.dev').pathname
           )
-          if (
-            decision &&
-            (!(await decision) ||
+          if (decision) {
+            const commit = await decision
+            if (
               !stillCurrent() ||
               unsaved().length ||
-              store.activeId.peek() !== current[index].id)
-          )
-            return
+              store.activeId.peek() !== current[index].id ||
+              !store.items.peek().includes(neighbor) ||
+              !commit?.()
+            )
+              return
+          }
         }
         await transitionTab(store, neighbor ?? 'empty', () => {
           if (!stillCurrent() || unsaved().length) return

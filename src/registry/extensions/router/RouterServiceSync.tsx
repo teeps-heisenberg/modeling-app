@@ -1,13 +1,16 @@
-import type { RouterRegistryService } from '@src/registry/contracts/router'
+import type {
+  NavigationDecision,
+  RouterRegistryService,
+} from '@src/registry/contracts/router'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { reportRejection } from '@src/lib/trap'
 // eslint-disable-next-line zds/no-react-router-hooks -- Router boundary: synchronize locations and stop navigation before loaders run.
 import { useBlocker, useLocation, useNavigate } from 'react-router-dom'
 
 export function useNavigationConfirmation(
-  confirm: (from: string, to: string) => Promise<boolean> | undefined
+  confirm: (from: string, to: string) => NavigationDecision | undefined
 ) {
-  const decision = useRef<Promise<boolean>>(undefined)
+  const decision = useRef<NavigationDecision>(undefined)
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
     decision.current = confirm(currentLocation.pathname, nextLocation.pathname)
     return !!decision.current
@@ -17,10 +20,10 @@ export function useNavigationConfirmation(
     if (blocker.state !== 'blocked' || !pending) return
     let active = true
     void pending.then(
-      (allow) => {
+      (commit) => {
         if (!active || decision.current !== pending) return
         decision.current = undefined
-        if (allow) blocker.proceed()
+        if (commit?.()) blocker.proceed()
         else blocker.reset()
       },
       (error: unknown) => {

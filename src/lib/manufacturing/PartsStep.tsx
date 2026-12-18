@@ -28,8 +28,6 @@ import styles from './PartsStep.module.css'
 
 const specKeys = ['material', 'finish', 'quantity', 'notes'] as const
 const otherProject = "Parts from other projects aren't supported at this time."
-const refreshParts =
-  'The saved project version changed. Remove the earlier parts and choose them again from Project Files.'
 const changedDraft = 'The quote changed in another pane. Try again.'
 
 function fieldName(entry: string, key: string) {
@@ -43,7 +41,6 @@ function availablePDFs(part: Part | undefined) {
 function currentDrawing(part: Part, drawing: Drawing) {
   return (
     !drawing.pending &&
-    drawing.version === part.project?.version &&
     isProjectPdf(drawing.path) &&
     part.project?.pdfs.includes(drawing.path)
   )
@@ -156,15 +153,9 @@ export function PartsStep({
   function partIssue(part: Part, original?: Part) {
     const otherParts = parts.filter((item) => item !== original)
     const anchor = otherParts[0]?.project
-    if (anchor && part.project) {
-      if (!sameProject(anchor, part.project)) return otherProject
-      if (
-        anchor.version !== part.project.version ||
-        anchor.transferToOrgId !== part.project.transferToOrgId
-      )
-        return refreshParts
-    }
-    return selectionError([...otherParts, part])
+    if (anchor && part.project && !sameProject(anchor, part.project))
+      return otherProject
+    return selectionError([...otherParts, part], 'draft')
   }
 
   const foreignProject =
@@ -318,10 +309,7 @@ export function PartsStep({
         ...draft,
         candidate: {
           ...part,
-          drawings: next.pdfs.map((path) => ({
-            path,
-            version: part.project.version,
-          })),
+          drawings: next.pdfs.map((path) => ({ path })),
         },
         fields,
       }
@@ -378,7 +366,7 @@ export function PartsStep({
       ...part,
       drawings: pdfs
         .filter((path) => specs.pdfs.includes(path))
-        .map((path) => ({ path, version: part.project.version })),
+        .map((path) => ({ path })),
     }
     const issue = partIssue(picked, edit?.part)
     if (issue) {
@@ -423,7 +411,7 @@ export function PartsStep({
       setProblem('Add this part or clear the selection to continue.')
       return
     }
-    const issue = selectionError(parts)
+    const issue = selectionError(parts, 'draft')
     if (issue) {
       setProblem(issue)
       return

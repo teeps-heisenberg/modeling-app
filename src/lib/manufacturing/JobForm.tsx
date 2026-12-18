@@ -4,6 +4,7 @@ import { Specifications } from '@src/lib/manufacturing/Specifications'
 import { ActionButton } from '@src/components/ActionButton'
 import { CustomIcon } from '@src/components/CustomIcon'
 import { editorsService } from '@src/lib/editors/registry/contract'
+import { cloudStorageService } from '@src/lib/cloudProjects/registry/contract'
 import { editorSaveService } from '@src/lib/save/registry/contract'
 import { workspaceTabsService } from '@src/lib/workspaces/registry/contract'
 import type { WorkspaceTab } from '@src/lib/workspaces/tabs'
@@ -23,6 +24,8 @@ import {
   type LocalCopy,
   type LibraryChoice,
   moveReviewedProject,
+  resolveCloudOrder,
+  resolveLocalOrder,
   reviewCopy,
   reviewDestination,
   saveCopy,
@@ -48,7 +51,6 @@ import {
   type Drawing,
 } from '@src/lib/manufacturing/part'
 import { isErr } from '@src/lib/trap'
-import { isArray } from '@src/lib/utils'
 import styles from './Factory.module.css'
 
 function addressLabel({ contact, postal }: Delivery) {
@@ -257,6 +259,7 @@ function revealError(element: HTMLDivElement | null) {
 
 type CloudReview = {
   draft: FactoryDraft
+  order: Order
   opening: OpenProjectSession
   choice: LibraryChoice | LocalCopy
   fileCount: number
@@ -295,7 +298,6 @@ export function JobForm({
   const draft = account.draft.value
   const quote = cloudReview?.draft === draft ? cloudReview : undefined
   const source = parts[0]?.project
-  const needsLibrary = needsCloudLibrary(parts[0])
   const addingParts = !draft.jobId && !draft.shipping && !order
 
   function showStep(shipping: boolean) {
@@ -407,6 +409,10 @@ export function JobForm({
       drawingPending
     )
       return
+    if (!result.jobId) {
+      review(result)
+      return
+    }
     account.pending.value = true
     try {
       const helpers = await checkBodies(
@@ -426,10 +432,12 @@ export function JobForm({
     }
   }
 
-  async function prepareCloudTransfer() {
+  async function prepareSubmission() {
     if (
       !order ||
+      order.jobId ||
       !source ||
+      drawingPending ||
       account.pending.peek() ||
       account.lifetime.aborted ||
       account.draft.peek() !== draft
@@ -438,6 +446,8 @@ export function JobForm({
     setError('')
     const opening = binding?.opening ?? sessions?.currentSession.peek()
     const tab = activeTab()
+    const current = () =>
+      !account.lifetime.aborted && account.draft.peek() === draft
     const sourceMatches = () =>
       opening &&
       isCurrentOpening(opening) &&
@@ -449,20 +459,68 @@ export function JobForm({
       setError(originalProject)
       return
     }
-    if (!source.id) {
+    if (source.id) {
+      // Check for pending edits here. The server supplies the revision to submit.
+      if (
+        !app.registry.optional(cloudStorageService)?.savedRevision(source.id)
+      ) {
+        setError(
+          'Save your changes and wait for Zoo Cloud to finish saving before submitting.'
+        )
+        return
+      }
+    } else {
       const issue = copyProblem(opening, tab)
       if (issue) {
         setError(issue)
         return
       }
     }
+
     account.pending.value = true
+    let snapshot: Order
     try {
       const client = account.clientFor(account.lifetime)
-      const choice = source.id
-        ? await reviewDestination(client, account.orgId)
+      const copy = source.id
+        ? undefined
         : await reviewCopy(app, client, account.orgId, parts, source.root)
-      if (account.lifetime.aborted || account.draft.peek() !== draft) return
+      if (!current()) return
+      if (isErr(copy)) {
+        setError(copy.message)
+        return
+      }
+      const saved = copy
+        ? resolveLocalOrder(order, copy)
+        : await resolveCloudOrder(client, account.orgId, order)
+      if (!current()) return
+      if (isErr(saved)) {
+        setError(saved.message)
+        return
+      }
+      if (!sourceMatches()) {
+        setError(originalProject)
+        return
+      }
+      const helpers = await checkBodies(
+        app,
+        client,
+        saved.lines.map(({ part }) => part),
+        account.lifetime,
+        copy?.files
+      )
+      if (!current()) return
+      if (isErr(helpers)) {
+        setError(helpers.message)
+        return
+      }
+      snapshot = { ...saved, helpers }
+      const first = snapshot.lines[0].part
+      const choice =
+        copy ??
+        (needsCloudLibrary(first)
+          ? await reviewDestination(client, account.orgId)
+          : undefined)
+      if (!current()) return
       if (isErr(choice)) {
         setError(choice.message)
         return
@@ -471,35 +529,45 @@ export function JobForm({
         setError(originalProject)
         return
       }
-      if (!source.id) {
-        const issue = copyProblem(opening, tab)
+      if (choice) {
+        const issue = copy && copyProblem(opening, tab)
         if (issue) {
           setError(issue)
           return
         }
-      }
-      const fileCount =
-        'files' in choice && isArray(choice.files)
-          ? choice.files.length
-          : source.fileCount
-      if (!fileCount) {
-        setError('Reopen the project to check the files before submitting.')
+        const fileCount = first.project.fileCount
+        if (!fileCount) {
+          setError('Reopen the project to check the files before submitting.')
+          return
+        }
+        setCloudReview({
+          draft,
+          order: snapshot,
+          choice,
+          opening,
+          fileCount,
+          tab,
+        })
         return
       }
-      setCloudReview({ draft, choice, opening, fileCount, tab })
     } catch {
-      setError(
-        'Could not read the saved project and Zoo Cloud libraries. Check your files and try again.'
-      )
+      if (current())
+        setError(
+          'Could not read the saved project and Zoo Cloud libraries. Check your files and try again.'
+        )
+      return
     } finally {
       account.pending.value = false
     }
+    if (!current()) return
+    review(snapshot)
+    await submitPrepared(snapshot)
   }
 
   async function submitCloudQuote(libraryId?: string) {
     if (!quote || !order || account.pending.peek() || account.lifetime.aborted)
       return
-    const { choice, opening, tab } = quote
+    const { choice, opening, tab, order: snapshot } = quote
     const current = () =>
       !account.lifetime.aborted && account.draft.peek() === quote.draft
     if (!current() || !isCurrentOpening(opening)) {
@@ -531,14 +599,14 @@ export function JobForm({
               app,
               account.clientFor(account.lifetime),
               account.orgId,
-              order,
+              snapshot,
               { ...choice, libraryId },
               () => current() && !copyProblem(opening, tab)
             )
           : await moveReviewedProject(
               app,
               account,
-              order,
+              snapshot,
               { ...choice, libraryId },
               () => current() && isCurrentOpening(opening)
             )
@@ -619,6 +687,7 @@ export function JobForm({
 
   const destination = order?.lines[0].part.project
   const targetId = destination?.destinationLibrary ? destination.id : undefined
+  const pinned = !!order?.jobId || !!targetId
   const preparedProjectIsOpen = () => {
     const session = sessions?.currentSession.value
     return (
@@ -819,7 +888,8 @@ export function JobForm({
               <section className={styles.stack} key={part.entry}>
                 <SelectedPart
                   part={part}
-                  helpers={order.helpers?.get(part.entry)}
+                  pinned={pinned}
+                  helpers={pinned ? order.helpers?.get(part.entry) : undefined}
                   title={
                     order.lines.length === 1
                       ? 'Selected part'
@@ -847,7 +917,7 @@ export function JobForm({
                           {part.drawings.map((file) => (
                             <li key={JSON.stringify([file.path, file.version])}>
                               {file.path}
-                              {file.version && (
+                              {pinned && file.version && (
                                 <span className="block text-xs text-2">
                                   Saved version {file.version}
                                 </span>
@@ -900,7 +970,9 @@ export function JobForm({
               ? 'Submitting this revision invalidates existing quotes. Your delivery details stay the same.'
               : needsOpen
                 ? 'Open the cloud project to finish submitting your job.'
-                : 'Zoo Manufacturing will use the listed saved files and delivery details to prepare a quote. You can review the quote before placing an order.'}
+                : targetId
+                  ? 'Zoo Manufacturing will use the listed saved files and delivery details to prepare a quote. You can review the quote before placing an order.'
+                  : 'Zoo Manufacturing will use the latest saved version of your project when you submit.'}
           </p>
           <div className={order.jobId ? styles.actions : styles.stepActions}>
             <ActionButton
@@ -922,8 +994,8 @@ export function JobForm({
               variant="primary"
               disabled={pending || drawingPending}
               onClick={() => {
-                if (needsLibrary) {
-                  void prepareCloudTransfer()
+                if (!pinned) {
+                  void prepareSubmission()
                   return
                 }
                 if (targetId && !preparedProjectIsOpen()) {
@@ -942,9 +1014,7 @@ export function JobForm({
               {needsOpen
                 ? 'Open cloud project'
                 : pending
-                  ? needsLibrary
-                    ? 'Preparing…'
-                    : 'Submitting…'
+                  ? 'Submitting…'
                   : order.jobId
                     ? 'Submit revision'
                     : 'Confirm and submit'}
@@ -995,7 +1065,9 @@ function SelectedPart({
   part,
   title,
   helpers,
+  pinned = true,
 }: {
+  pinned?: boolean
   part: Part
   title: string
   helpers?: ModelFile[]
@@ -1006,14 +1078,16 @@ function SelectedPart({
       <div className={styles.selectedPart}>
         <div className={styles.partHeader}>
           <h3 className={styles.caption}>{title}</h3>
-          <span className="flex items-center gap-1 text-xs text-2">
-            <CustomIcon name="lockClosed" className="size-4" aria-hidden />
-            Read-only
-          </span>
+          {pinned && (
+            <span className="flex items-center gap-1 text-xs text-2">
+              <CustomIcon name="lockClosed" className="size-4" aria-hidden />
+              Read-only
+            </span>
+          )}
         </div>
         <PartFile
           name={part.entry}
-          size={model?.data.size ?? part.project.size}
+          size={pinned ? (model?.data.size ?? part.project.size) : undefined}
         />
         <span className="text-xs text-2">
           {part.source} ·{' '}
@@ -1023,7 +1097,7 @@ function SelectedPart({
               ? 'Zoo Cloud'
               : 'Local'}
         </span>
-        {part.project.version && (
+        {pinned && part.project.version && (
           <span className="text-xs text-2">
             Saved version {part.project.version}
           </span>

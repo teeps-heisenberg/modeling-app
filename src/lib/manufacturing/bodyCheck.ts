@@ -11,6 +11,7 @@ import {
 } from '@src/lib/kcSdkGuards'
 import { PENDING_COMMAND_TIMEOUT } from '@src/lib/constants'
 import type { App } from '@src/lib/app'
+import type { ProjectArchiveFile } from '@src/lib/cloudProjects/runtime/types'
 import { kclExecutionSettingsService } from '@src/lib/kcl/scene/executionSettingsContract'
 import type { KclSourceSnapshot } from '@src/lib/kcl/execution/sources'
 import {
@@ -25,7 +26,15 @@ import { isErr } from '@src/lib/trap'
 import { isArray, uuidv4 } from '@src/lib/utils'
 import { settingsService } from '@src/registry/contracts/settings'
 
-type ArchiveFiles = ReadonlyMap<string, Uint8Array<ArrayBuffer>>
+type ArchiveFiles = ReadonlyMap<string, Uint8Array>
+
+function kclFiles(files: readonly ProjectArchiveFile[]): ArchiveFiles {
+  return new Map(
+    files
+      .filter((file) => partExtension.test(file.relativePath))
+      .map((file) => [file.relativePath, file.data])
+  )
+}
 
 // Evaluate the bytes that Factory will receive, independently of the visible editor.
 async function modelSource(
@@ -33,10 +42,11 @@ async function modelSource(
   client: Client,
   archives: Map<string, ArchiveFiles>,
   wasm: App['wasmPromise'],
-  signal: AbortSignal
+  signal: AbortSignal,
+  local?: ArchiveFiles
 ): Promise<{ snapshot: KclSourceSnapshot; imports: ModelFile[] } | Error> {
   const project = part.project
-  let archive: ArchiveFiles | undefined
+  let archive = local
   if (project.id && project.version) {
     const key = JSON.stringify([project.id, project.version])
     archive = archives.get(key)
@@ -55,11 +65,7 @@ async function modelSource(
         signal
       )
       const saved = await parseProjectArchive(zip)
-      archive = new Map(
-        saved
-          .filter((file) => partExtension.test(file.relativePath))
-          .map((file) => [file.relativePath, file.data])
-      )
+      archive = kclFiles(saved)
       archives.set(key, archive)
     }
   }
@@ -71,7 +77,7 @@ async function modelSource(
       signal.throwIfAborted()
       if (archive) {
         const bytes = archive.get(path)
-        return bytes && new Blob([bytes])
+        return bytes && new Blob([bytes.slice()])
       }
       return part.files.find((file) => file.path === path)?.data
     },
@@ -263,11 +269,13 @@ export async function checkBodies(
   app: Pick<App, 'registry' | 'wasmPromise'>,
   client: Client,
   parts: readonly Part[],
-  lifetime: AbortSignal
+  lifetime: AbortSignal,
+  localFiles?: readonly ProjectArchiveFile[]
 ): Promise<Map<string, ModelFile[]> | Error> {
   const invalid = selectionError(parts, !!parts[0]?.project?.id)
   if (invalid) return new Error(invalid)
   const archives = new Map<string, ArchiveFiles>()
+  const local = localFiles && kclFiles(localFiles)
   const importsByEntry = new Map<string, ModelFile[]>()
   for (const part of parts) {
     const signal = AbortSignal.any([
@@ -287,7 +295,8 @@ export async function checkBodies(
         client,
         archives,
         app.wasmPromise,
-        signal
+        signal,
+        local
       )
       signal.throwIfAborted()
       if (isErr(model)) return model

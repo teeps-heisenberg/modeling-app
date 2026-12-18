@@ -3,7 +3,13 @@ import { Client } from '@kittycad/lib'
 import { expect, it, vi } from 'vitest'
 import type { App } from '@src/lib/app'
 import type { Order } from '@src/lib/manufacturing/api'
-import { reviewCopy, saveCopy, savedPart } from '@src/lib/manufacturing/project'
+import {
+  resolveCloudOrder,
+  resolveLocalOrder,
+  reviewCopy,
+  saveCopy,
+  savedPart,
+} from '@src/lib/manufacturing/project'
 
 const { collect, create } = vi.hoisted(() => ({
   collect: vi.fn(),
@@ -46,7 +52,13 @@ it('compares all saved files before a single organization copy and uses its ackn
       entry,
       source: 'Assembly',
       project: { root, pdfs: ['drawing.pdf'] },
-      files: [{ path: entry, data: new Blob([entry]) }],
+      files:
+        entry === 'plate.kcl'
+          ? [
+              { path: entry, data: new Blob(['stale model']) },
+              { path: 'staleHelper.kcl', data: new Blob(['stale helper']) },
+            ]
+          : [],
       drawings: entry === 'plate.kcl' ? [{ path: 'drawing.pdf' }] : [],
     },
   }))
@@ -68,7 +80,30 @@ it('compares all saved files before a single organization copy and uses its ackn
   expect(copy.libraryId).toBeUndefined()
   copy.libraryId = 'library'
   expect(create).not.toHaveBeenCalled()
-  const order: Order = { lines, expedited: false }
+  const draft: Order = {
+    lines,
+    expedited: false,
+    helpers: new Map([['plate.kcl', [{ path: 'staleHelper.kcl', size: 12 }]]]),
+  }
+  expect(
+    resolveLocalOrder(draft, { ...copy, root: '/another' })
+  ).toBeInstanceOf(Error)
+  expect(
+    resolveLocalOrder(draft, {
+      ...copy,
+      files: copy.files.filter((file) => file.relativePath !== 'drawing.pdf'),
+    })
+  ).toMatchObject({ message: expect.stringContaining('drawing.pdf') })
+  const order = resolveLocalOrder(draft, copy)
+  if (order instanceof Error) throw order
+  expect(order.helpers).toBeUndefined()
+  expect(
+    await Promise.all(
+      order.lines.map(({ part }) =>
+        Promise.all(part.files.map(({ data }) => data.text()))
+      )
+    )
+  ).toEqual([['plate.kcl'], ['pin.kcl']])
   collect.mockResolvedValueOnce(files.slice(0, 3))
   await expect(
     saveCopy(app, client, 'company', order, copy, () => true)
@@ -190,4 +225,111 @@ it('offers a move only for new submissions from transferable personal projects',
   await expect(choose('org', true)).resolves.toBeInstanceOf(Error)
   access.can_manage_organization = false
   await expect(choose('org')).resolves.toBeInstanceOf(Error)
+})
+
+function cloudDraft(): Order {
+  return {
+    expedited: true,
+    lines: ['plate.kcl', 'pin.kcl'].map((entry, index) => ({
+      material: 'Steel',
+      finish: 'Plain',
+      quantity: 2,
+      notes: 'Leave sharp edges',
+      part: {
+        entry,
+        source: 'Old title',
+        files: [],
+        project: {
+          root: '/cloud/assembly',
+          id: 'assembly',
+          version: index === 0 ? 'older' : undefined,
+          transferToOrgId: index === 0 ? 'previous-org' : undefined,
+          pdfs: ['drawings/plate.pdf'],
+        },
+        drawings:
+          index === 0
+            ? [{ path: 'drawings/plate.pdf', version: 'older' }]
+            : undefined,
+      },
+    })),
+  }
+}
+
+const cloudProject = {
+  id: 'assembly',
+  title: 'Assembly',
+  revision: 'new-save',
+  access: {
+    scope: 'personal',
+    can_edit: true,
+    can_manage_organization: true,
+  },
+  files: ['plate.kcl', 'pin.kcl', 'drawings/plate.pdf'].map(
+    (relative_path) => ({
+      relative_path,
+      byte_size: 24,
+      file_role: 'project_file',
+    })
+  ),
+}
+
+it('resolves all selected models and PDFs from one latest save', async () => {
+  const request = vi.fn<typeof fetch>(async () => Response.json(cloudProject))
+  const client = new Client({ baseUrl: 'https://test.invalid', fetch: request })
+  const draft = cloudDraft()
+  const order = await resolveCloudOrder(client, 'company', draft)
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(order).toMatchObject({
+    expedited: true,
+    lines: draft.lines.map(({ part, ...specs }) => ({
+      ...specs,
+      part: {
+        entry: part.entry,
+        source: 'Assembly',
+        project: {
+          id: 'assembly',
+          version: 'new-save',
+          size: 24,
+          fileCount: 3,
+          pdfs: ['drawings/plate.pdf'],
+          transferToOrgId: 'company',
+        },
+        drawings: part.drawings?.map((d) => ({ ...d, version: 'new-save' })),
+      },
+    })),
+  })
+})
+
+it.each(['pin.kcl', 'drawings/plate.pdf'])(
+  'rejects a cloud draft whose selected %s is absent from the latest project files',
+  async (missing) => {
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        ...cloudProject,
+        files: cloudProject.files.filter((f) => f.relative_path !== missing),
+      })
+    )
+    const client = new Client({
+      baseUrl: 'https://test.invalid',
+      fetch: request,
+    })
+    await expect(
+      resolveCloudOrder(client, 'company', cloudDraft())
+    ).resolves.toMatchObject({ message: expect.stringContaining(missing) })
+    expect(request).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('refuses to resolve mixed cloud projects or a revision', async () => {
+  const request = vi.fn<typeof fetch>()
+  const client = new Client({ baseUrl: 'https://test.invalid', fetch: request })
+  const draft = cloudDraft()
+  await expect(
+    resolveCloudOrder(client, 'company', { ...draft, jobId: 'job' })
+  ).resolves.toBeInstanceOf(Error)
+  draft.lines[1].part.project.id = 'another'
+  await expect(
+    resolveCloudOrder(client, 'company', draft)
+  ).resolves.toBeInstanceOf(Error)
+  expect(request).not.toHaveBeenCalled()
 })

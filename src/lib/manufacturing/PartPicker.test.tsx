@@ -244,8 +244,15 @@ it('lists only saved project KCL and can choose a model other than the active ed
   expect(result.current.error).toMatch(/Choose a saved KCL/)
   await act(() => result.current.chooseProjectPart('main.kcl'))
   expect(select).toHaveBeenCalledOnce()
-  expect(select.mock.calls[0][0].entry).toBe('main.kcl')
-  expect(await select.mock.calls[0][0].files[0].data.text()).toBe('model')
+  expect(select).toHaveBeenCalledWith(
+    {
+      source: 'Bracket',
+      entry: 'main.kcl',
+      project: { root: '/Bracket', pdfs: [] },
+      files: [],
+    },
+    '/Bracket'
+  )
   account.dispose()
 })
 

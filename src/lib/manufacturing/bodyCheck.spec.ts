@@ -373,26 +373,26 @@ profile = sketch(on = XY) {
   expect(close).toHaveBeenCalledTimes(5)
 })
 
-it('reports only helpers resolved from the saved local model', async () => {
+it('resolves local helpers from the files saved at submission', async () => {
   const { app, client, lifetime, send } = await setup()
-  const dimensions = new Blob([
-    '@settings(kclVersion = 3.0)\nexport length = 10mm',
-  ])
-  const part = localPart(
-    'model.kcl',
+  const dimensions = '@settings(kclVersion = 3.0)\nexport length = 10mm'
+  const model =
     '@settings(kclVersion = 3.0)\nimport length from "parameters.kcl"\nvalue = length'
-  )
-  part.files.push(
-    { path: 'parameters.kcl', data: dimensions },
+  const part = localPart('model.kcl', model)
+  const files = [
+    { relativePath: part.entry, data: new TextEncoder().encode(model) },
     {
-      path: 'unused.kcl',
-      data: new Blob(['@settings(kclVersion = 3.0)\nunused = 1']),
-    }
-  )
+      relativePath: 'parameters.kcl',
+      data: new TextEncoder().encode(dimensions),
+    },
+    { relativePath: 'unused.kcl', data: new Uint8Array() },
+  ]
   send.mockResolvedValueOnce(withBody).mockResolvedValueOnce(solid)
-  expect(await checkBodies(app, client, [part], lifetime.signal)).toEqual(
+  expect(
+    await checkBodies(app, client, [part], lifetime.signal, files)
+  ).toEqual(
     new Map([
-      ['model.kcl', [{ path: 'parameters.kcl', size: dimensions.size }]],
+      ['model.kcl', [{ path: 'parameters.kcl', size: dimensions.length }]],
     ])
   )
 })

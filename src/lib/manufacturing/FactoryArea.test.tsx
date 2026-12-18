@@ -2,11 +2,8 @@ import { posix } from '@chainner/node-path'
 import noopfs from '@src/lib/fs-zds/noopfs'
 import { createCloudProjectsServices } from '@src/lib/cloudProjects/service'
 import type * as CloudApi from '@src/lib/cloudProjects/runtime/api'
-import {
-  foreignImportMessage,
-  type ModelFile,
-  type Part,
-} from '@src/lib/manufacturing/part'
+import type { checkBodies as checkJobBodies } from '@src/lib/manufacturing/bodyCheck'
+import { foreignImportMessage, type Part } from '@src/lib/manufacturing/part'
 import { appHeaderEndItemsFacet } from '@src/lib/appHeader/registry/contract'
 import {
   authService,
@@ -91,9 +88,7 @@ import { routerService } from '@src/registry/contracts/router'
 import { createRouterRegistryService } from '@src/registry/extensions/router'
 
 const { checkBodies } = vi.hoisted(() => ({
-  checkBodies: vi.fn(
-    async (): Promise<Map<string, ModelFile[]> | Error> => new Map()
-  ),
+  checkBodies: vi.fn<typeof checkJobBodies>(async () => new Map()),
 }))
 vi.mock('@src/lib/manufacturing/bodyCheck', () => ({ checkBodies }))
 
@@ -128,6 +123,7 @@ vi.mock('@src/lib/kcClient', () => ({
 afterEach(async () => {
   cleanup()
   await registry?.dispose()
+  checkBodies.mockReset()
   vi.unstubAllGlobals()
 })
 
@@ -354,34 +350,20 @@ it('upgrades the previous Manufacture layout once without resetting custom arran
   expect(restore(viewer)).toEqual(viewer)
 })
 
-it('shows local KCL helpers and byte sizes only in Review', async () => {
+it('summarizes local models in Review without showing snapshot details or checking bodies', async () => {
   const account = await projectQuote()
   const entry = 'arm.kcl'
-  const helpers = [
-    { path: 'arm-shape.kcl', size: 27 },
-    { path: 'parameters.kcl', size: 42 },
-  ]
-  account.draft.value = {
-    fields: partSpecFields(entry),
-    parts: [
-      {
-        entry,
-        project: { root: '/Assembly', pdfs: [] },
-        source: 'Assembly',
-        files: [entry, ...helpers.map(({ path }) => path)].map((path) => ({
-          path,
-          data: new Blob([path]),
-        })),
-      },
+  const part: Part = {
+    entry,
+    project: { root: '/Assembly', pdfs: [] },
+    source: 'Assembly',
+    files: [
+      { path: entry, data: new Blob(['saved contents']) },
+      { path: 'arm-shape.kcl', data: new Blob(['saved helper']) },
     ],
   }
-  checkBodies.mockResolvedValueOnce(new Map([[entry, helpers]]))
-  const submit = vi.spyOn(account, 'submit')
+  account.draft.value = { fields: partSpecFields(entry), parts: [part] }
   render(<GlobalFactoryArea />)
-  await screen.findByRole('button', { name: 'Edit ' + entry })
-  expect(screen.queryByRole('heading', { name: 'Included files' })).toBeNull()
-  expect(screen.queryByText(helpers[0].path)).toBeNull()
-  expect(screen.queryByLabelText('Recipient')).toBeNull()
   await advanceToShipping()
   fillFactoryShipping()
   clickButton('Next: Review')
@@ -389,18 +371,18 @@ it('shows local KCL helpers and byte sizes only in Review', async () => {
   expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
     /3\s*Review/
   )
+  expect(screen.getByText(entry)).toBeVisible()
+  expect(screen.getByText('Aluminum')).toBeVisible()
+  expect(screen.getByText('Anodized')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Zoo Manufacturing will use the latest saved version of your project when you submit.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByText(/bytes/i)).toBeNull()
+  expect(screen.queryByText('arm-shape.kcl')).toBeNull()
   expect(screen.queryByRole('dialog')).toBeNull()
-  expect(screen.getByRole('heading', { name: 'Included files' })).toBeVisible()
-  const dependencies = within(
-    screen.getByRole('list', { name: 'Dependencies of ' + entry })
-  )
-  expect(dependencies.getAllByRole('listitem')).toHaveLength(2)
-  expect(dependencies.queryByText(entry)).toBeNull()
-  for (const { path, size } of helpers) {
-    expect(dependencies.getByText(path)).toBeVisible()
-    expect(dependencies.getByText(size + ' bytes')).toBeVisible()
-  }
-  expect(submit).not.toHaveBeenCalled()
+  expect(checkBodies).not.toHaveBeenCalled()
 })
 
 type QuoteQueries = Pick<
@@ -459,12 +441,22 @@ async function advanceToShipping() {
   return screen.findByLabelText('Recipient')
 }
 
-async function projectQuote(projects?: ProjectSessionService) {
+async function projectQuote(
+  projects?: ProjectSessionService,
+  savedRevision?: () => string | undefined
+) {
   registry = new Registry()
   const account = createFactoryAccount('test', false, 'Personal')
   onTestFinished(() => account.dispose())
   await registry.configure([
     ...(projects ? [editors, provide(projectSessionService, projects)] : []),
+    ...(savedRevision
+      ? [
+          provide(cloudStorageService, {
+            savedRevision,
+          } as unknown as CloudStorageService),
+        ]
+      : []),
     provide(factoryService, signal({ account, generation: 1 })),
     provide(routerService, createRouterRegistryService()),
   ])
@@ -1057,35 +1049,111 @@ it('keeps a pending part tied to its source project when filenames match', async
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('keeps the first saved version pinned when a later choice finds a newer version', async () => {
+function mockCloudQuote(project: () => Response) {
+  const projectPath = '/user/projects/' + cloudProjectId
+  const request = vi.fn<typeof fetch>(async (input, init) => {
+    const path = new URL(String(input)).pathname
+    if (path === projectPath) return project()
+    if (path === '/user/addresses' && init?.method === 'POST')
+      return Response.json(
+        { id: 'card', revision_id: 'saved-address' },
+        { status: 201 }
+      )
+    if (path === '/user/factory/jobs' && init?.method === 'POST')
+      return Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
+    return new Response(null, { status: 404 })
+  })
+  vi.stubGlobal('fetch', request)
+  return { request, projectPath }
+}
+
+it('uses the latest saved cloud version at confirmation for every selected model and PDF', async () => {
   const projects = createProjectSessionService({
     readFile: vi.fn(),
     writeFile: vi.fn(),
   })
-  const account = await projectQuote(projects)
-  account.draft.value = {
-    parts: [cloudPart('pin.kcl')],
-    fields: partSpecFields('pin.kcl'),
-  }
-  const files = ['pin.kcl', 'bracket.kcl']
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => assemblyResponse(files, 'new-save'))
+  let saving = true
+  await projectQuote(projects, () => (saving ? undefined : 'second-pick-save'))
+  const drawing = 'detail:rev2.pdf'
+  const files = ['pin.kcl', 'bracket.kcl', drawing]
+  let revision = 'first-pick-save'
+  const { request, projectPath } = mockCloudQuote(() =>
+    assemblyResponse(files, revision)
   )
   render(openAssembly(projects, { files })('pin.kcl'))
 
+  await chooseModel('pin.kcl')
+  await screen.findByLabelText('Material')
+  fillField('Material', 'Aluminum')
+  fillField('Finish', 'Anodized')
+  fillField('Quantity', '7')
+  fillField('Notes (optional)', 'Deburr edges')
+  fireEvent.click(chooseSupportingPdf(drawing))
+  clickButton('Add part')
+  await screen.findByRole('button', { name: 'Edit pin.kcl' })
+
+  revision = 'second-pick-save'
   await chooseModel('bracket.kcl')
-  expect(await screen.findByRole('alert')).toHaveTextContent(/version/i)
-  expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Edit pin.kcl' })).toBeVisible()
-  const clear = screen.queryByRole('button', { name: 'Clear selection' })
-  if (clear) fireEvent.click(clear)
+  await screen.findByLabelText('Material')
+  fillField('Material', 'Aluminum')
+  fillField('Finish', 'Anodized')
+  clickButton('Add part')
+  await screen.findByRole('button', { name: 'Edit bracket.kcl' })
+  expect(request).toHaveBeenCalledTimes(2)
+  request.mockClear()
+
   await advanceToShipping()
   fillFactoryShipping()
   clickButton('Next: Review')
   await screen.findByRole('button', { name: 'Confirm and submit' })
-  expect(screen.getByText('Saved version save')).toBeVisible()
-  expect(screen.queryByText('Saved version new-save')).toBeNull()
+  expect(screen.getByText(drawing)).toBeVisible()
+  expect(
+    screen.queryByText(/saved version (first|second)-pick-save/i)
+  ).toBeNull()
+  expect(screen.queryByText(/27 bytes/i)).toBeNull()
+  expect(request).not.toHaveBeenCalled()
+  expect(checkBodies).not.toHaveBeenCalled()
+
+  clickButton('Confirm and submit')
+  expect(await screen.findByRole('alert')).toHaveTextContent(/finish saving/)
+  expect(request).not.toHaveBeenCalled()
+  saving = false
+  revision = 'confirmation-save'
+  clickButton('Confirm and submit')
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(
+    request.mock.calls.map(([input, init]) => [
+      new URL(String(input)).pathname,
+      init?.method ?? 'GET',
+    ])
+  ).toEqual([
+    [projectPath, 'GET'],
+    ['/user/addresses', 'POST'],
+    ['/user/factory/jobs', 'POST'],
+  ])
+  expect(checkBodies).toHaveBeenCalledTimes(1)
+  expect(
+    checkBodies.mock.calls[0][2].map((part) => part.project.version)
+  ).toEqual([revision, revision])
+  const job = request.mock.calls[2]
+  const payload = job[1]?.body
+  if (!(payload instanceof FormData)) throw new Error('Expected form data')
+  expect([...payload.keys()]).toEqual(['body'])
+  expect(await submittedParts([job])).toMatchObject({
+    project_id: cloudProjectId,
+    parts: [
+      {
+        path: 'pin.kcl',
+        project_version_id: revision,
+        material: 'Aluminum',
+        finish: 'Anodized',
+        quantity: 7,
+        notes: 'Deburr edges',
+        supporting_files: [{ path: drawing, project_version_id: revision }],
+      },
+      { path: 'bracket.kcl', project_version_id: revision, quantity: 1 },
+    ],
+  })
 })
 
 it('keeps the committed parts when browsing a different project', async () => {
@@ -1180,89 +1248,54 @@ it.each(['raw KCL', 'project STEP', 'reviewed upload'])(
   }
 )
 
-it('preserves edits and sends only saved cloud references and PDFs after confirmation', async () => {
-  const account = await projectQuote()
-  const request = vi.fn<typeof fetch>(async (input) =>
-    new URL(String(input)).pathname === '/user/addresses'
-      ? Response.json(
-          { id: 'card', revision_id: 'saved-address' },
-          { status: 201 }
-        )
-      : Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
-  )
-  vi.stubGlobal('fetch', request)
+it('preserves the draft and retries body validation after a rejected confirmation', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const account = await projectQuote(projects, () => 'save')
+  const files = ['arm.kcl', 'detail:rev2.pdf', 'shape.kcl']
+  const area = openAssembly(projects, { files })
+  const { request } = mockCloudQuote(() => assemblyResponse(files))
   const arm = cloudPart('arm.kcl')
   arm.drawings = [{ path: 'detail:rev2.pdf', version: 'save' }]
-  account.draft.value = {
-    parts: [arm, cloudPart('pin.kcl')],
-    fields: {
-      ...partSpecFields('arm.kcl', 'pin.kcl'),
-      'pin.kcl:quantity': '7',
-    },
-  }
-  const back = render(<GlobalFactoryArea />)
-  await screen.findByRole('button', { name: 'Edit pin.kcl' })
-  expect(screen.queryByRole('heading', { name: 'Included files' })).toBeNull()
+  account.draft.value = { parts: [arm], fields: partSpecFields('arm.kcl') }
+  const back = render(area('arm.kcl'))
+  await screen.findByRole('button', { name: 'Edit arm.kcl' })
   await advanceToShipping()
   fillFactoryShipping()
   back.unmount()
-  render(<GlobalFactoryArea />)
+  render(area('arm.kcl'))
   expect(await screen.findByLabelText('Recipient')).toHaveValue('Person')
   const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
   onTestFinished(() => scroll.mockRestore())
   checkBodies.mockResolvedValueOnce(new Error(foreignImportMessage))
   clickButton('Next: Review')
+  await screen.findByRole('button', { name: 'Confirm and submit' })
+  expect(checkBodies).not.toHaveBeenCalled()
+  clickButton('Confirm and submit')
+
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent(foreignImportMessage)
   expect(
     within(alert).getByRole('link', { name: 'Zoo Manufacturing web portal' })
   ).toBeVisible()
   expect(scroll.mock.contexts).toContain(alert)
-  expect(
-    screen.queryByRole('button', { name: 'Confirm and submit' })
-  ).toBeNull()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(request.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(
+    false
+  )
+  expect(screen.getByText(/Person, 100 Sample Street/)).toBeVisible()
+
   checkBodies.mockResolvedValueOnce(
     new Map([['arm.kcl', [{ path: 'shape.kcl', size: 51 }]]])
   )
-  clickButton('Next: Review')
-  await screen.findByText('Confirm and submit')
-  const dependencies = within(
-    screen.getByRole('list', { name: 'Dependencies of arm.kcl' })
-  )
-  expect(dependencies.getByText('shape.kcl')).toBeVisible()
-  expect(dependencies.getByText('51 bytes')).toBeVisible()
-  expect(
-    screen.queryByRole('list', { name: 'Dependencies of pin.kcl' })
-  ).toBeNull()
-  expect(request).not.toHaveBeenCalled()
-  clickButton('Edit parts')
-  expect(screen.queryByText('shape.kcl')).toBeNull()
-  expect(screen.getByRole('button', { name: 'Edit arm.kcl' })).toBeVisible()
-  await advanceToShipping()
-  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
-  clickButton('Next: Review')
-  await screen.findByText('Confirm and submit')
-  expect(request).not.toHaveBeenCalled()
   clickButton('Confirm and submit')
   expect(await screen.findByText('Quote requested')).toBeVisible()
-  expect(request).toHaveBeenCalledTimes(2)
-  const payload = request.mock.calls[1][1]?.body
-  if (!(payload instanceof FormData)) throw new Error('Expected form data')
-  expect([...payload.keys()]).toEqual(['body'])
-  expect(await submittedParts([request.mock.calls[1]])).toMatchObject({
-    project_id: cloudProjectId,
-    parts: [
-      {
-        path: 'arm.kcl',
-        project_version_id: 'save',
-        quantity: 3,
-        supporting_files: [
-          { path: 'detail:rev2.pdf', project_version_id: 'save' },
-        ],
-      },
-      { path: 'pin.kcl', project_version_id: 'save', quantity: 7 },
-    ],
-  })
+  expect(checkBodies).toHaveBeenCalledTimes(2)
+  expect(
+    request.mock.calls.filter(([, init]) => init?.method === 'POST')
+  ).toHaveLength(2)
 })
 
 it('lets a new job replace an outdated drawing with the current saved PDF', async () => {
@@ -1282,7 +1315,7 @@ it('lets a new job replace an outdated drawing with the current saved PDF', asyn
   fireEvent.click(pdf)
   clickButton('Save part')
   expect(account.draft.peek().parts?.[0].drawings).toEqual([
-    { path: 'detail:rev2.pdf', version: 'save' },
+    { path: 'detail:rev2.pdf' },
   ])
   expect(await advanceToShipping()).toBeVisible()
 })
@@ -1293,6 +1326,12 @@ async function prepareProjectSubmission({
   multiple = false,
   local = false,
   pendingDrawing = false,
+  savedAfterReview = {},
+}: {
+  multiple?: boolean
+  local?: boolean
+  pendingDrawing?: boolean
+  savedAfterReview?: Record<string, string>
 } = {}) {
   registry = new Registry()
   const org = { id: 'workshop', name: 'Prototype Workshop' }
@@ -1402,6 +1441,7 @@ async function prepareProjectSubmission({
     provide(projectSessionService, projects),
     provide(cloudStorageService, {
       pathFor: (projectId: string) => '/cloud/' + projectId,
+      savedRevision: () => project.revision,
       transferProjectToOrganization,
       changeProjectLibrary,
       listProjects: vi.fn(async () => [project]),
@@ -1499,7 +1539,7 @@ async function prepareProjectSubmission({
     if (!pdf.checked) fireEvent.click(pdf)
     clickButton('Save part')
     expect(account.draft.peek().parts?.[0].drawings).toEqual([
-      { path: drawing, version: revision },
+      { path: drawing },
     ])
   }
   await advanceToShipping()
@@ -1545,6 +1585,25 @@ async function prepareProjectSubmission({
     expect(writes()).toHaveLength(0)
   }
   expectUnsubmitted()
+  if (local) {
+    expect(checkBodies).not.toHaveBeenCalled()
+    expect(collectFiles).not.toHaveBeenCalled()
+    if (Object.keys(savedAfterReview).length)
+      collectFiles.mockResolvedValue(
+        Object.entries({
+          ...Object.fromEntries(
+            personal.files.map(({ relative_path }) => [
+              relative_path,
+              relative_path,
+            ])
+          ),
+          ...savedAfterReview,
+        }).map(([relativePath, contents]) => ({
+          relativePath,
+          data: new TextEncoder().encode(contents),
+        }))
+      )
+  }
   const dialog = await openDialog()
   expect(screen.getAllByRole('dialog')).toHaveLength(1)
   expect(account.draft.peek()).toBe(draft)
@@ -1583,7 +1642,18 @@ async function submittedParts(
   return JSON.parse(await body.text())
 }
 
-it('explains and confirms a local copy, then requests one quote on its saved version before opening the cloud project', async () => {
+it('validates and copies the files saved when a local quote is confirmed', async () => {
+  const savedAfterReview = {
+    'plate.kcl': 'import "shape.kcl" as shape',
+    'shape.kcl': 'edge = 9',
+    'plate.pdf': 'updated drawing',
+  }
+  const updatedFiles = Object.entries(savedAfterReview).map(
+    ([relativePath, contents]) => ({
+      relativePath,
+      data: new TextEncoder().encode(contents),
+    })
+  )
   const {
     account,
     approve,
@@ -1595,11 +1665,18 @@ it('explains and confirms a local copy, then requests one quote on its saved ver
     navigate,
     writes,
     jobs,
-  } = await prepareProjectSubmission({ local: true })
+  } = await prepareProjectSubmission({ local: true, savedAfterReview })
+  expect(checkBodies).toHaveBeenCalledTimes(1)
+  const [, , parts, , archive] = checkBodies.mock.calls[0]
+  expect(await parts[0].files[0].data.text()).toBe(
+    savedAfterReview['plate.kcl']
+  )
+  expect(archive).toEqual(expect.arrayContaining(updatedFiles))
+  expect(uploadProject).not.toHaveBeenCalled()
   expect(dialog).toHaveTextContent(
     /saved version in a cloud library owned by Prototype Workshop/
   )
-  expect(dialog).toHaveTextContent(/All 4 project files will be copied/)
+  expect(dialog).toHaveTextContent(/All 5 project files will be copied/)
   expect(dialog).toHaveTextContent(/local files will stay on this computer/i)
   expect(dialog).toHaveTextContent(
     /edit the cloud project and submit a revision/i
@@ -1641,11 +1718,11 @@ it('explains and confirms a local copy, then requests one quote on its saved ver
   expect(writes()).toHaveLength(2)
   expect(uploadProject).toHaveBeenCalledTimes(1)
   expect(uploadProject.mock.calls[0][2]).toEqual(
-    expect.arrayContaining(
-      ['plate.kcl', 'pin.kcl', 'plate.pdf', 'unselected.kcl'].map(
-        (relativePath) => expect.objectContaining({ relativePath })
-      )
-    )
+    expect.arrayContaining([
+      ...updatedFiles,
+      expect.objectContaining({ relativePath: 'pin.kcl' }),
+      expect.objectContaining({ relativePath: 'unselected.kcl' }),
+    ])
   )
   expect(uploadProject.mock.calls[0][3]).toEqual({ libraryId: 'shared' })
   expect(await submittedParts(jobs())).toMatchObject({

@@ -17,7 +17,7 @@ export interface PartSpecs {
   pdfs: readonly string[]
 }
 
-// The selected parts are snapshots, independent of the current editor.
+// New requests follow saved file paths until submit. Revisions keep their pins.
 // Keep one quote in memory for this signed-in account across project changes.
 export interface FactoryDraft {
   parts?: Part[]

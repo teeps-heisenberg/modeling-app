@@ -217,7 +217,18 @@ export function usePartPicker({
       )
         error = changed
       else if (isErr(result)) error = result.message
-      else select(result, root)
+      else if (!revision && requestedEntry !== undefined) {
+        const { id, pdfs, transferToOrgId } = result.project
+        select(
+          {
+            source: result.source,
+            entry: result.entry,
+            project: { root, id, pdfs, transferToOrgId },
+            files: [],
+          },
+          root
+        )
+      } else select(result, root)
     } catch {
       error =
         'Could not read the part. Check your files and reopen the project.'

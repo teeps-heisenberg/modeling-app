@@ -1,4 +1,8 @@
-import type { Client, ProjectAccessResponse } from '@kittycad/lib'
+import type {
+  Client,
+  ProjectAccessResponse,
+  ProjectResponse,
+} from '@kittycad/lib'
 import { projects, orgs, ApiError } from '@kittycad/lib'
 import { v4 } from 'uuid'
 import isEqual from 'react-fast-compare'
@@ -30,17 +34,12 @@ function canTransfer(access: ProjectAccessResponse) {
   )
 }
 
-export async function savedPart(
-  client: Client,
+function savedProjectDetails(
+  project: ProjectResponse,
   orgId: string | undefined,
   id: string,
-  root: string,
-  entry: string,
   revising: boolean
-): Promise<Part | Error> {
-  if (!partExtension.test(entry))
-    return new Error('Choose a KCL model from Project Files.')
-  const project = await projects.get_project({ client, id })
+) {
   const transferToOrgId =
     !revising && canTransfer(project.access) ? orgId : undefined
   if (
@@ -53,8 +52,37 @@ export async function savedPart(
       : project.access.scope !== 'personal' || !project.access.can_edit)
   )
     return new Error('Choose a saved project belonging to this account.')
-  const files = project.files.filter((f) => f.file_role === 'project_file')
-  const model = files.find((f) => f.relative_path === entry)
+  const files = new Map(
+    project.files
+      .filter((f) => f.file_role === 'project_file')
+      .map((f) => [f.relative_path, f])
+  )
+  return {
+    files,
+    metadata: {
+      id,
+      version: project.revision,
+      transferToOrgId,
+      fileCount: files.size,
+      pdfs: [...files.keys()].filter(isProjectPdf),
+    },
+  }
+}
+
+export async function savedPart(
+  client: Client,
+  orgId: string | undefined,
+  id: string,
+  root: string,
+  entry: string,
+  revising: boolean
+): Promise<Part | Error> {
+  if (!partExtension.test(entry))
+    return new Error('Choose a KCL model from Project Files.')
+  const project = await projects.get_project({ client, id })
+  const saved = savedProjectDetails(project, orgId, id, revising)
+  if (isErr(saved)) return saved
+  const model = saved.files.get(entry)
   if (!model)
     return new Error('Save this model to Zoo Cloud before choosing it.')
   return {
@@ -62,15 +90,80 @@ export async function savedPart(
     entry,
     files: [],
     project: {
+      ...saved.metadata,
       root,
-      id,
-      version: project.revision,
-      transferToOrgId,
-      fileCount: files.length,
       size: model.byte_size,
-      pdfs: files.map((f) => f.relative_path).filter(isProjectPdf),
     },
   }
+}
+
+function modelMissing(entry: string) {
+  return new Error(
+    'The saved project no longer contains ' +
+      entry +
+      '. Save the model or choose another model from Project Files.'
+  )
+}
+
+function checkDrawings(part: Part, hasFile: (path: string) => boolean) {
+  for (const drawing of part.drawings ?? []) {
+    if (drawing.pending)
+      return new Error(
+        'Decide which supporting PDFs to keep before submitting.'
+      )
+    if (!hasFile(drawing.path))
+      return new Error(
+        'The saved project no longer contains ' +
+          drawing.path +
+          '. Save the PDF, choose another one, or remove it from this job.'
+      )
+  }
+}
+
+export async function resolveCloudOrder(
+  client: Client,
+  orgId: string | undefined,
+  order: Order
+): Promise<Order | Error> {
+  if (order.jobId !== undefined)
+    return new Error('Revisions use their selected saved versions.')
+  const issue = selectionError(
+    order.lines.map(({ part }) => part),
+    'draft'
+  )
+  if (issue) return new Error(issue)
+  const id = order.lines[0].part.project.id
+  if (!id) return new Error('Choose a saved Zoo Cloud project.')
+  const project = await projects.get_project({ client, id })
+  const saved = savedProjectDetails(project, orgId, id, false)
+  if (isErr(saved)) return saved
+  if (!project.revision.trim())
+    return new Error('Save the project to Zoo Cloud before submitting.')
+  const lines: Order['lines'] = []
+  for (const line of order.lines) {
+    const { part } = line
+    const model = saved.files.get(part.entry)
+    if (!model) return modelMissing(part.entry)
+    const drawingIssue = checkDrawings(part, (path) => saved.files.has(path))
+    if (drawingIssue) return drawingIssue
+    lines.push({
+      ...line,
+      part: {
+        ...part,
+        source: project.title,
+        project: {
+          ...saved.metadata,
+          root: part.project.root,
+          size: model.byte_size,
+        },
+        drawings: part.drawings?.map((d) => ({
+          ...d,
+          version: project.revision,
+        })),
+      },
+    })
+  }
+  return { ...order, lines, helpers: undefined }
 }
 
 // Verify the ownership transfer and library assignment before requesting the quote.
@@ -198,7 +291,10 @@ export async function moveReviewedProject(
   }
 }
 
-export type LocalCopy = LibraryChoice & { files: ProjectArchiveFile[] }
+export type LocalCopy = LibraryChoice & {
+  root: string
+  files: ProjectArchiveFile[]
+}
 
 export type LibraryChoice = {
   libraries: { id: string; name: string }[]
@@ -271,36 +367,56 @@ export async function reviewCopy(
   parts: Part[],
   root: string
 ): Promise<LocalCopy | Error> {
-  const issue = selectionError(parts)
+  const issue = selectionError(parts, 'draft')
   if (issue) return new Error(issue)
-  if (!localProjectOpen(app, root))
+  if (
+    parts.some(({ project }) => project.id || project.root !== root) ||
+    !localProjectOpen(app, root)
+  )
     return new Error('Return to the original local project to review this job.')
   const [files, destination] = await Promise.all([
     savedFiles(app, root),
     reviewDestination(client, orgId),
   ])
   if (isErr(destination)) return destination
-  const byPath = new Map(files.map((f) => [f.relativePath, f.data]))
-  for (const part of parts) {
-    if (
-      part.project?.root !== root ||
-      !byPath.has(part.entry) ||
-      part.drawings?.some((d) => !byPath.has(d.path))
-    )
-      return new Error('Check the saved models and drawings before continuing.')
-    for (const file of part.files) {
-      if (
-        !isEqual(
-          byPath.get(file.path),
-          new Uint8Array(await file.data.arrayBuffer())
-        )
-      )
-        return new Error(
-          'A selected model changed. Choose it again to review the saved copy.'
-        )
-    }
+  return { root, files, ...destination }
+}
+
+export function resolveLocalOrder(
+  order: Order,
+  copy: LocalCopy
+): Order | Error {
+  if (order.jobId !== undefined)
+    return new Error('Revisions use their selected saved versions.')
+  const parts = order.lines.map(({ part }) => part)
+  const issue = selectionError(parts, 'draft')
+  if (issue) return new Error(issue)
+  if (parts[0].project.id || parts[0].project.root !== copy.root)
+    return new Error('Choose models from the original local project.')
+  const files = new Map(copy.files.map((f) => [f.relativePath, f.data]))
+  const pdfs = [...files.keys()].filter(isProjectPdf)
+  const lines: Order['lines'] = []
+  for (const line of order.lines) {
+    const { part } = line
+    const data = files.get(part.entry)
+    if (!data) return modelMissing(part.entry)
+    const drawingIssue = checkDrawings(part, (path) => files.has(path))
+    if (drawingIssue) return drawingIssue
+    lines.push({
+      ...line,
+      part: {
+        ...part,
+        project: {
+          root: part.project.root,
+          fileCount: files.size,
+          size: data.byteLength,
+          pdfs,
+        },
+        files: [{ path: part.entry, data: new Blob([data.slice()]) }],
+      },
+    })
   }
-  return { files, ...destination }
+  return { ...order, lines, helpers: undefined }
 }
 
 export async function saveCopy(

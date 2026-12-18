@@ -48,15 +48,16 @@ function Request({
   const { parts = [], projectRoot, order, receipt, picking } = state
   const pending = account?.pending.value
   const part = parts[0]
+  const validation = state.jobId ? true : 'draft'
   const invalidDraft =
-    (state.candidate && selectionError([state.candidate])) ||
-    (parts.length > 0 && selectionError(parts, !!state.jobId)) ||
+    (state.candidate && selectionError([state.candidate], validation)) ||
+    (parts.length > 0 && selectionError(parts, validation)) ||
     (order &&
       (!part ||
         order.jobId !== state.jobId ||
         selectionError(
           order.lines?.map((line) => line.part) ?? [],
-          !!state.jobId
+          validation
         ) ||
         order.lines.length !== parts.length ||
         order.lines.some((line, index) => line.part !== parts[index])))

@@ -65,7 +65,12 @@ function validPath(path: string) {
   return Schema.is(ProjectFilePath)(path) && !/(^|\/)\.|["\r\n]/.test(path)
 }
 
-export function selectionError(parts: readonly Part[], revision = false) {
+export function selectionError(
+  parts: readonly Part[],
+  mode: boolean | 'draft' = false
+) {
+  const draft = mode === 'draft'
+  const revision = mode === true
   if (!parts.length || parts.length > 100)
     return 'Choose between 1 and 100 models.'
   const first = parts[0].project
@@ -79,19 +84,24 @@ export function selectionError(parts: readonly Part[], revision = false) {
     paths.add(entry)
     if (
       !sameProject(project, first) ||
-      project.transferToOrgId !== first.transferToOrgId ||
-      (!revision && project.version !== first.version)
+      (!draft &&
+        (project.transferToOrgId !== first.transferToOrgId ||
+          (!revision && project.version !== first.version)))
     )
       return 'Choose KCL models from the same saved project and version.'
     if (project.id) {
-      if (!project.id.trim() || !project.version?.trim() || part.files.length)
+      if (
+        !project.id.trim() ||
+        (!draft && !project.version?.trim()) ||
+        part.files.length
+      )
         return 'Choose the model again from its saved project.'
     } else if (
       revision ||
       !project.root ||
       project.version ||
       project.transferToOrgId ||
-      part.files[0]?.path !== entry
+      ((!draft || part.files.length > 0) && part.files[0]?.path !== entry)
     ) {
       return projectOnly
     }
@@ -100,7 +110,7 @@ export function selectionError(parts: readonly Part[], revision = false) {
     for (const drawing of part.drawings ?? []) {
       if (!isProjectPdf(drawing.path) || 'data' in drawing)
         return 'Choose a supporting PDF from this project.'
-      if (drawing.pending) continue
+      if (draft || drawing.pending) continue
       if (
         (project.id && !drawing.version) ||
         (!revision && drawing.version !== project.version)

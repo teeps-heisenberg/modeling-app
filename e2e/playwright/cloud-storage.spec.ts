@@ -555,7 +555,7 @@ test(
 )
 
 test(
-  'polls revisions and reflects remote edits and deletions without reloading the page',
+  'picks up missed edits and deletions on return without checking while idle',
   { tag: '@web' },
   async ({ context, page }, testInfo) => {
     await mockClientErrorReports(context)
@@ -568,9 +568,7 @@ test(
     await installPausedClock(page)
     const initialReads = { ...remote.reads }
     await page.clock.runFor(8_000)
-    await expect
-      .poll(() => remote.reads.metadata)
-      .toBeGreaterThan(initialReads.metadata)
+    expect(remote.reads.metadata).toBe(initialReads.metadata)
     expect(remote.reads.downloads).toBe(initialReads.downloads)
 
     remote.project.files['main.kcl'] =
@@ -578,7 +576,6 @@ test(
     remote.project.files['new.kcl'] =
       '@settings(kclVersion = 3.0)\n// new remote file\n'
     remote.project.revision = 'remote-edit'
-    // Refocusing performs an immediate check even after backing off.
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await page.clock.runFor(1)
     await expect(page.locator('.cm-content').first()).toContainText(
@@ -590,9 +587,7 @@ test(
     expect(remote.reads.downloads).toBe(initialReads.downloads + 1)
     const metadataAfterChange = remote.reads.metadata
     await page.clock.runFor(4_000)
-    await expect
-      .poll(() => remote.reads.metadata)
-      .toBeGreaterThan(metadataAfterChange)
+    expect(remote.reads.metadata).toBe(metadataAfterChange)
 
     await page.getByRole('treeitem', { name: 'new.kcl', exact: true }).click()
     await expectActiveFile(page, 'new.kcl')
@@ -626,6 +621,7 @@ test(
   async ({ context, page }, testInfo) => {
     await mockClientErrorReports(context)
     const remote = await mockCloudStorage(context)
+    const notifyChange = await mockProjectEvents(page)
     remote.project.files['dependency.kcl'] = '@settings(kclVersion = 3.0)\n'
     await setup(context, page, testInfo)
     await page.goto(`/project/${projectId}`)
@@ -650,15 +646,13 @@ test(
         '@settings(kclVersion = 3.0)\n// first external save\n'
       remote.project.revision = 'save-1'
       const firstDownload = remote.reads.downloads + 1
-      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await notifyChange(projectId)
       await expect.poll(() => remote.reads.downloads).toBe(firstDownload)
-      await page.clock.install()
       for (let save = 2; save <= 3; save++) {
         remote.project.files['main.kcl'] =
           `@settings(kclVersion = 3.0)\n// external save ${save}\n`
         remote.project.revision = `save-${save}`
-        // Keep the rebuild blocked through seven seconds of browser time.
-        await page.clock.fastForward(7_000)
+        await notifyChange(projectId)
         // New remote revisions must remain observable while Rust rebuilding is blocked.
         await expect
           .poll(() => remote.reads.downloads, {
@@ -678,7 +672,7 @@ test(
 )
 
 test(
-  'pauses cloud polling while hidden or offline and checks immediately on return',
+  'checks once when the tab becomes visible and stays idle when the network reconnects',
   { tag: '@web' },
   async ({ context, page }, testInfo) => {
     await page.clock.install()
@@ -748,9 +742,9 @@ test(
           }
         }, state)
         await page.clock.runFor(1)
-        await expect
-          .poll(() => probes.evaluate((probes) => probes.count()))
-          .toBeGreaterThan(before)
+        expect(await probes.evaluate((probes) => probes.count())).toBe(
+          state === 'hidden' ? before + 1 : before
+        )
       }
     } finally {
       await probes.evaluate((probes) => probes.restore())

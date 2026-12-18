@@ -242,8 +242,9 @@ export function usePartPicker({
 
 export function PartPicker({
   action = 'Use this model',
+  alreadyInJob,
   ...props
-}: PickerProps & { action?: string }) {
+}: PickerProps & { action?: string; alreadyInJob?: boolean }) {
   const {
     selected,
     chooseProjectPart,
@@ -270,13 +271,15 @@ export function PartPicker({
               <span className="min-w-0 break-all">{selected}</span>
             </div>
             <span className="text-xs text-2">
-              Use a model with one solid body. Only saved files are included.
+              {alreadyInJob
+                ? 'This model is already in this job. Choose another model or edit the existing part.'
+                : 'Use a model with one solid body. Only saved files are included.'}
             </span>
             <ActionButton
               Element="button"
               variant="primary"
               type="button"
-              disabled={busy}
+              disabled={busy || alreadyInJob}
               onClick={() => void chooseProjectPart()}
             >
               {action}

@@ -575,6 +575,8 @@ it('starts with a blank Parts chooser and only commits explicitly added models',
   expect(first.closest('li')).toHaveTextContent('Deburr edges')
   expect(first.closest('li')).toHaveTextContent('dimension.pdf')
   expect(picker()).toHaveValue('')
+  expect(screen.queryByRole('option', { name: 'pin.kcl' })).toBeNull()
+  expect(screen.getByRole('option', { name: 'bracket.kcl' })).toBeEnabled()
   expect(screen.queryByLabelText('Material')).toBeNull()
 
   choose('bracket.kcl')
@@ -614,6 +616,8 @@ it('starts with a blank Parts chooser and only commits explicitly added models',
   )
   clickButton('Remove bracket.kcl')
   expect(screen.queryByRole('button', { name: 'Edit bracket.kcl' })).toBeNull()
+  expect(screen.getByRole('option', { name: 'bracket.kcl' })).toBeEnabled()
+  expect(screen.queryByRole('option', { name: 'pin.kcl' })).toBeNull()
   choose('spacer.kcl')
   await screen.findByLabelText('Material')
   clickButton('Next: Shipping')
@@ -681,6 +685,12 @@ it('shares pending part specs across Areas and blocks Shipping while either Area
   clickButton('Add part', pane('Right'))
   const row = await pane('Left').findByRole('button', { name: 'Edit pin.kcl' })
   expect(row.closest('li')).toHaveTextContent('dimensions.pdf')
+  for (const picker of screen.getAllByRole('combobox', {
+    name: 'Project Files',
+  })) {
+    expect(picker).toBeDisabled()
+    expect(within(picker).queryByRole('option', { name: 'pin.kcl' })).toBeNull()
+  }
 
   fireEvent.click(row)
   fillField('Quantity', '12', pane('Left'))
@@ -1992,6 +2002,12 @@ it.each([
     const originalParts = account.draft.peek().parts
     fireEvent.click(screen.getByRole('button', { name: 'Add part' }))
     expect(screen.queryByText('Use this model')).toBeNull()
+    view.rerender(area('pin.kcl'))
+    expect(
+      screen.getByRole('button', { name: 'Use this model' })
+    ).toBeDisabled()
+    expect(screen.getByText(/already in this job/i)).toBeVisible()
+    view.rerender(area('pin.step'))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     fireEvent.click(
       (

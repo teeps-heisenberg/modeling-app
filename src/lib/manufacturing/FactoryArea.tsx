@@ -290,6 +290,13 @@ function Request({
                   key={JSON.stringify([root, binding?.activePath, picking])}
                   binding={binding}
                   revision={!!state.jobId}
+                  alreadyInJob={parts.some(
+                    (item, index) =>
+                      index !== picking &&
+                      item.entry === binding?.activePath &&
+                      item.project.id ===
+                        binding.opening.project.value.storage?.projectId
+                  )}
                   select={(selected, projectRoot) => {
                     if (
                       draft.peek() !== state ||

@@ -94,12 +94,11 @@ export function PartsStep({
   }>()
   const [problem, setProblem] = useState('')
   const [feedback, setFeedback] = useState('')
-  const form = useRef<HTMLFormElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const alert = useRef<HTMLParagraphElement>(null)
   const modelSelect = useRef<HTMLSelectElement>(null)
   const nextButton = useRef<HTMLButtonElement>(null)
-  const focusEdit = useRef<'heading' | 'quantity'>(undefined)
+  const focusEdit = useRef(false)
   const id = useId()
   const pending =
     account.pending.value || account.uncertain.value || !!draft.copyUncertain
@@ -182,7 +181,8 @@ export function PartsStep({
     : 'Local'
   const requested = request?.draft === draft ? request.entry : undefined
   const selection = requested ?? candidate?.entry
-  const duplicate = parts.find(({ entry }) => entry === selection)
+  const added = new Set(parts.map((item) => item.entry))
+  const availableModels = entries.filter((entry) => !added.has(entry))
   const part = edit?.part ?? (requested ? undefined : candidate)
   const specs = edit?.specs ?? (part && partSpecs(part, draft.fields))
   const dirty =
@@ -190,15 +190,12 @@ export function PartsStep({
   const pdfs = availablePDFs(part)
   const staleDrawing =
     part?.drawings?.some((drawing) => !currentDrawing(part, drawing)) ?? false
-  const canPick = !!project && !foreignProject && entries.length > 0
+  const canPick = !!project && !foreignProject && availableModels.length > 0
   const modelValue =
-    selection && !foreignProject && entries.includes(selection) ? selection : ''
+    selection && canPick && availableModels.includes(selection) ? selection : ''
   const unavailableEntry = !!selection && !modelValue
-  const readingError = requested && !duplicate && error
-  const showSpecs =
-    !!part &&
-    !!specs &&
-    (!!edit || (!foreignProject && !duplicate && !unavailableEntry))
+  const readingError = requested && error
+  const showSpecs = !!part && !!specs && (!!edit || !unavailableEntry)
 
   // A canceled file read must leave the picker ready to select that file again.
   useLayoutEffect(() => {
@@ -216,12 +213,8 @@ export function PartsStep({
   }, [problem])
 
   useLayoutEffect(() => {
-    if (focusEdit.current === 'heading') heading.current?.focus()
-    if (focusEdit.current === 'quantity')
-      form.current
-        ?.querySelector<HTMLInputElement>('input[name="quantity"]')
-        ?.focus()
-    focusEdit.current = undefined
+    if (focusEdit.current) heading.current?.focus()
+    focusEdit.current = false
   }, [edit?.part])
 
   function withoutCandidate() {
@@ -253,7 +246,7 @@ export function PartsStep({
       clearSelection()
       return
     }
-    if (!entries.includes(entry)) return
+    if (!availableModels.includes(entry)) return
     if (
       candidate &&
       hasEdits(
@@ -269,11 +262,10 @@ export function PartsStep({
     setRequest({ entry, draft })
     setProblem('')
     setFeedback('')
-    if (!parts.some((item) => item.entry === entry))
-      void chooseProjectPart(entry).catch(reportRejection)
+    void chooseProjectPart(entry).catch(reportRejection)
   }
 
-  function editPart(part: Part, quantity = false) {
+  function editPart(part: Part) {
     if (!canWrite() || busy) return
     if (part === edit?.part) {
       heading.current?.focus()
@@ -283,8 +275,7 @@ export function PartsStep({
       setProblem('Save or cancel your changes before editing another part.')
       return
     }
-    if (quantity) setRequest(undefined)
-    focusEdit.current = quantity ? 'quantity' : 'heading'
+    focusEdit.current = true
     account.draft.value = {
       ...draft,
       editing: { part, specs: partSpecs(part, draft.fields) },
@@ -425,11 +416,7 @@ export function PartsStep({
     }
     if (selection) {
       if (edit) account.draft.value = { ...draft, editing: undefined }
-      setProblem(
-        duplicate
-          ? 'This model is already in the job. Edit its quantity or clear the selection to continue.'
-          : 'Add this part or clear the selection to continue.'
-      )
+      setProblem('Add this part or clear the selection to continue.')
       return
     }
     const issue = selectionError(parts)
@@ -536,7 +523,6 @@ export function PartsStep({
         </section>
         <form
           id={id + '-editor'}
-          ref={form}
           className={styles.composer}
           onSubmit={savePart}
         >
@@ -576,7 +562,7 @@ export function PartsStep({
                   >
                     <option value="">Select a KCL model</option>
                     {canPick &&
-                      entries.map((entry) => (
+                      availableModels.map((entry) => (
                         <option key={entry}>{entry}</option>
                       ))}
                   </select>
@@ -587,9 +573,13 @@ export function PartsStep({
                   ? 'Open a project from Libraries to choose a KCL model.'
                   : !entries.length
                     ? 'This project does not have any KCL models in Project Files.'
-                    : parts.length && !selection
-                      ? 'Select a saved KCL model to add another part, or go to shipping.'
-                      : 'Use a saved KCL model with one solid body.'}
+                    : foreignProject
+                      ? null
+                      : !availableModels.length
+                        ? 'All KCL models are in this job. Select a part above to change its quantity.'
+                        : parts.length && !selection
+                          ? 'Select another saved KCL model, or select a part above to change its quantity.'
+                          : 'Use a saved KCL model with one solid body.'}
               </p>
               {foreignProject && (
                 <p role="alert" className={styles.message}>
@@ -609,28 +599,9 @@ export function PartsStep({
               )}
               {isStep ? (
                 <StepUploadHelp />
-              ) : !canPick && !foreignProject ? (
+              ) : !entries.length && !foreignProject ? (
                 <FileUploadHelp />
               ) : null}
-            </div>
-          )}
-          {!edit && duplicate && !foreignProject && (
-            <div className={styles.section}>
-              <p className={styles.note}>
-                This model is already in the job. Update its quantity if you
-                need more copies.
-              </p>
-              <div className={styles.actions}>
-                <ActionButton
-                  Element="button"
-                  type="button"
-                  variant="ghost"
-                  disabled={pending || busy}
-                  onClick={() => editPart(duplicate, true)}
-                >
-                  Edit quantity
-                </ActionButton>
-              </div>
             </div>
           )}
           {showSpecs && (

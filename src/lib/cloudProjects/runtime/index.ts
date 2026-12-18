@@ -1232,7 +1232,8 @@ export function createCloudProjectRuntime(
     readProjectSettings,
     checkForUpdates: (
       id: string,
-      canApply: () => boolean
+      canApply: () => boolean,
+      visit?: AbortSignal
     ): Promise<CloudProjectUpdate> => {
       const pending = polling.get(id)
       if (pending) return pending
@@ -1246,8 +1247,16 @@ export function createCloudProjectRuntime(
       const changeCounter = projectChangeCounters.get(id)
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 60_000)
+      // A returning Tab needs its own check even if the previous visit is still loading.
+      const cancel = () => {
+        polling.delete(id)
+        controller.abort()
+      }
+      visit?.addEventListener('abort', cancel, { once: true })
       const current = () =>
-        config().accountId === requestConfig.accountId && opened.has(id)
+        !visit?.aborted &&
+        config().accountId === requestConfig.accountId &&
+        opened.has(id)
       const unchanged: CloudProjectUpdate = { changed: false, refreshed: false }
       const request = (async (): Promise<CloudProjectUpdate> => {
         const remote = await api.getRemoteProject(
@@ -1299,7 +1308,8 @@ export function createCloudProjectRuntime(
         return { changed, refreshed }
       })().finally(() => {
         clearTimeout(timeout)
-        polling.delete(id)
+        visit?.removeEventListener('abort', cancel)
+        if (polling.get(id) === request) polling.delete(id)
       })
       polling.set(id, request)
       return request

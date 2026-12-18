@@ -48,7 +48,7 @@ function Request({
   const { parts = [], projectRoot, order, receipt, picking } = state
   const pending = account?.pending.value
   const part = parts[0]
-  const validation = state.jobId ? true : 'draft'
+  const validation = state.jobId ? 'revision' : 'draft'
   const invalidDraft =
     (state.candidate && selectionError([state.candidate], validation)) ||
     (parts.length > 0 && selectionError(parts, validation)) ||
@@ -331,7 +331,10 @@ function Request({
                       }))
                     }
                     next.splice(index, 1, selected)
-                    const issue = selectionError(next, !!state.jobId)
+                    const issue = selectionError(
+                      next,
+                      state.jobId ? 'revision' : 'submission'
+                    )
                     if (issue) {
                       setProblem(issue)
                       return

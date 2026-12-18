@@ -116,7 +116,8 @@ export function usePartPicker({
   async function chooseProjectPart(requestedEntry?: string) {
     const entry = requestedEntry ?? selected
     if (!opening || !entry || !root || !project || readingPart.peek()) return
-    if (!paths.has(entry)) {
+    const entryPath = paths.get(entry)
+    if (!entryPath) {
       setStatus({
         scope,
         error: 'Choose a saved KCL model from this project.',
@@ -178,35 +179,54 @@ export function usePartPicker({
         error = 'Sign in to use a saved project.'
         return
       }
-      const result =
-        id && account
-          ? await savedPart(
-              account.clientFor(signal),
-              account.orgId,
-              id,
+      const draft = !revision && requestedEntry !== undefined
+      let result: Part | Error
+      if (id && account) {
+        result = await savedPart(
+          account.clientFor(signal),
+          account.orgId,
+          id,
+          root,
+          entry,
+          revision
+        )
+        if (draft && !isErr(result)) {
+          const { pdfs, transferToOrgId } = result.project
+          result.project = { root, id, pdfs, transferToOrgId }
+        }
+      } else if (draft) {
+        await assertProjectPathWithoutSymlinks(
+          app.fileOperations,
+          root,
+          entryPath
+        )
+        result = {
+          source: project.metadata.title,
+          entry,
+          files: [],
+          project: { root, pdfs },
+        }
+      } else {
+        result = await capturePart(
+          project.metadata.title,
+          entry,
+          async (name) => {
+            signal.throwIfAborted()
+            const absolute = paths.get(name)
+            if (!absolute) return
+            await assertProjectPathWithoutSymlinks(
+              app.fileOperations,
               root,
-              entry,
-              revision
+              absolute
             )
-          : await capturePart(
-              project.metadata.title,
-              entry,
-              async (name) => {
-                signal.throwIfAborted()
-                const absolute = paths.get(name)
-                if (!absolute) return
-                await assertProjectPathWithoutSymlinks(
-                  app.fileOperations,
-                  root,
-                  absolute
-                )
-                signal.throwIfAborted()
-                if (!stillOwnsSelection()) return
-                return new Blob([(await opening.files.readBytes(name)).slice()])
-              },
-              async (data) => readImports(await app.wasmPromise)(data),
-              { root, pdfs }
-            )
+            signal.throwIfAborted()
+            if (!stillOwnsSelection()) return
+            return new Blob([(await opening.files.readBytes(name)).slice()])
+          },
+          async (data) => readImports(await app.wasmPromise)(data),
+          { root, pdfs }
+        )
+      }
       if (signal.aborted) return
       if (
         !stillOwnsSelection() ||
@@ -217,18 +237,7 @@ export function usePartPicker({
       )
         error = changed
       else if (isErr(result)) error = result.message
-      else if (!revision && requestedEntry !== undefined) {
-        const { id, pdfs, transferToOrgId } = result.project
-        select(
-          {
-            source: result.source,
-            entry: result.entry,
-            project: { root, id, pdfs, transferToOrgId },
-            files: [],
-          },
-          root
-        )
-      } else select(result, root)
+      else select(result, root)
     } catch {
       error =
         'Could not read the part. Check your files and reopen the project.'

@@ -10,11 +10,8 @@ import {
   type AuthRegistryService,
 } from '@src/lib/auth/registry/contract'
 import { WorkspaceSelectionContext } from '@src/lib/workspaces/WorkspacePicker'
-import {
-  cloudStorageService,
-  type CloudStorageService,
-} from '@src/lib/cloudProjects/registry/contract'
-import { Client } from '@kittycad/lib'
+import { cloudStorageService } from '@src/lib/cloudProjects/registry/contract'
+import { Client, type ProjectAccessResponse } from '@kittycad/lib'
 import { signal } from '@preact/signals-core'
 import {
   act,
@@ -441,6 +438,15 @@ async function advanceToShipping() {
   return screen.findByLabelText('Recipient')
 }
 
+function testCloud() {
+  const services = createCloudProjectsServices(
+    { ...noopfs.impl, ...posix },
+    () => ({ enabled: true, accountId: 'workshop' })
+  )
+  onTestFinished(() => services.dispose())
+  return services.cloud
+}
+
 async function projectQuote(
   projects?: ProjectSessionService,
   savedRevision?: () => string | undefined
@@ -451,11 +457,7 @@ async function projectQuote(
   await registry.configure([
     ...(projects ? [editors, provide(projectSessionService, projects)] : []),
     ...(savedRevision
-      ? [
-          provide(cloudStorageService, {
-            savedRevision,
-          } as unknown as CloudStorageService),
-        ]
+      ? [provide(cloudStorageService, { ...testCloud(), savedRevision })]
       : []),
     provide(factoryService, signal({ account, generation: 1 })),
     provide(routerService, createRouterRegistryService()),
@@ -1118,6 +1120,14 @@ it('uses the latest saved cloud version at confirmation for every selected model
   expect(await screen.findByRole('alert')).toHaveTextContent(/finish saving/)
   expect(request).not.toHaveBeenCalled()
   saving = false
+  request.mockResolvedValueOnce(assemblyResponse(['pin.kcl', 'bracket.kcl']))
+  clickButton('Confirm and submit')
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent(drawing)
+  )
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(checkBodies).not.toHaveBeenCalled()
+  request.mockClear()
   revision = 'confirmation-save'
   clickButton('Confirm and submit')
   expect(await screen.findByText('Quote requested')).toBeVisible()
@@ -1350,18 +1360,21 @@ async function prepareProjectSubmission({
     { id: 'portal', name: 'Portal', org_id: org.id, source: 'factory_portal' },
   ]
   if (multiple) libraries.push({ id: 'tools', name: 'Tooling', org_id: org.id })
+  const access: ProjectAccessResponse = {
+    scope: 'personal',
+    can_edit: true,
+    can_delete: true,
+    can_manage_organization: true,
+  }
   const personal = {
     id,
     title: 'Assembly',
     revision,
     metadata_revision: 'personal-metadata',
     library_id: undefined as string | undefined,
-    access: {
-      scope: 'personal',
-      can_edit: true,
-      can_manage_organization: true,
-    },
+    access,
     files: [...entries, drawing, 'unselected.kcl'].map((relative_path) => ({
+      id: relative_path,
       relative_path,
       byte_size: 24,
       file_role: 'project_file',
@@ -1374,7 +1387,7 @@ async function prepareProjectSubmission({
       ...personal.access,
       scope: 'organization',
       organization_id: org.id,
-    },
+    } satisfies ProjectAccessResponse,
   }
   let project = personal
   const transferProjectToOrganization = vi.fn(async () => {
@@ -1382,7 +1395,11 @@ async function prepareProjectSubmission({
     return moved
   })
   const changeProjectLibrary = vi.fn(
-    async (_id: string, libraryId: string, _revision: string) => {
+    async (
+      _id: string,
+      libraryId: string | undefined,
+      _revision: string
+    ): Promise<undefined> => {
       project = {
         ...project,
         library_id: libraryId,
@@ -1440,12 +1457,13 @@ async function prepareProjectSubmission({
     provide(workspaceTabsService, tabs),
     provide(projectSessionService, projects),
     provide(cloudStorageService, {
+      ...testCloud(),
       pathFor: (projectId: string) => '/cloud/' + projectId,
       savedRevision: () => project.revision,
       transferProjectToOrganization,
       changeProjectLibrary,
       listProjects: vi.fn(async () => [project]),
-    } as unknown as CloudStorageService),
+    }),
   ])
   const createJob = vi.fn(async () =>
     Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
@@ -1458,6 +1476,13 @@ async function prepareProjectSubmission({
       if (path === '/user/project-libraries')
         return Response.json({ items: libraries })
       if (path === '/user/projects/' + id) return Response.json(project)
+      if (local && path === '/user/projects/copy')
+        return Response.json({
+          ...moved,
+          id: 'copy',
+          revision: copyRevision,
+          library_id: 'shared',
+        })
       if (path.endsWith('/materials'))
         return Response.json({ items: [{ name: 'Aluminum' }] })
       if (path.endsWith('/finishes'))
@@ -1945,6 +1970,12 @@ it('keeps submission locked if the server does not confirm the chosen library', 
     screen.queryByRole('button', { name: 'Confirm and submit' })
   ).toBeNull()
   expect(writes()).toHaveLength(0)
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  clickButton('Confirm and submit')
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  expect(writes()).toHaveLength(0)
 })
 
 it.each(['organization', 'saved version', 'permission', 'session', 'library'])(
@@ -2056,6 +2087,40 @@ it('rechecks ownership after a lost acknowledgement without moving or submitting
   expect(await screen.findByText('Quote requested')).toBeVisible()
   expect(transferProjectToOrganization).toHaveBeenCalledTimes(1)
   expect(jobs()).toHaveLength(1)
+})
+
+it('lets a user edit a rejected request after a move without losing the PDF or repeating the move', async () => {
+  const { approve, createJob, jobs, transferProjectToOrganization } =
+    await prepareProjectSubmission()
+  createJob.mockResolvedValueOnce(
+    Response.json({ message: 'Choose another quantity' }, { status: 400 })
+  )
+  await approve()
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Choose another quantity'
+  )
+  clickButton('Edit parts')
+  clickButton('Edit plate.kcl')
+  fillField('Quantity', '2')
+  clickButton('Save part')
+  await advanceToShipping()
+  clickButton('Next: Review')
+  clickButton('Confirm and submit')
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(jobs()).toHaveLength(2)
+  expect(transferProjectToOrganization).toHaveBeenCalledTimes(1)
+  expect(await submittedParts(jobs().slice(1))).toMatchObject({
+    parts: [
+      {
+        path: 'plate.kcl',
+        quantity: 2,
+        supporting_files: [
+          { path: 'plate.pdf', project_version_id: 'reviewed-save' },
+        ],
+      },
+      { path: 'pin.kcl' },
+    ],
+  })
 })
 
 it.each(['copy', 'move'])(
@@ -2541,19 +2606,15 @@ it('opens the linked Studio project in a new Manufacture tab without losing the 
     library_id: 'shared',
     revision: 'v8',
   }
-  const services = createCloudProjectsServices(
-    { ...noopfs.impl, ...posix },
-    () => ({ enabled: true, accountId: 'workshop' })
-  )
-  onTestFinished(() => services.dispose())
+  const cloud = testCloud()
   listCloudProjects.mockResolvedValue([project])
-  await services.cloud.listProjects()
+  await cloud.listProjects()
   const draft = { fields: { quantity: '3' } }
   account.draft.value = draft
   await registry.configure([
     provide(factoryService, signal({ account, generation: 1 })),
     provide(routerService, createRouterRegistryService()),
-    provide(cloudStorageService, services.cloud),
+    provide(cloudStorageService, cloud),
     contribute(projectLibraryTypesFacet, () => ({
       type: 'cloud' as const,
       title: 'Zoo Cloud',
@@ -2623,12 +2684,12 @@ it('opens the linked Studio project in a new Manufacture tab without losing the 
   expect(screen.getByText('Submitted · 2 versions')).toBeVisible()
   listCloudProjects.mockResolvedValueOnce([{ ...project, revision: 'v9' }])
   await act(async () => {
-    await services.cloud.listProjects()
+    await cloud.listProjects()
   })
   expect(screen.getByText('Latest v9')).toBeVisible()
   listCloudProjects.mockResolvedValueOnce([])
   await act(async () => {
-    await services.cloud.listProjects()
+    await cloud.listProjects()
   })
   expect(screen.getByText('Project unavailable')).toBeVisible()
   expect(screen.queryByRole('link', { name: 'Open project' })).toBeNull()

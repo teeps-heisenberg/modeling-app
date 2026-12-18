@@ -243,6 +243,7 @@ it('lists only saved project KCL and can choose a model other than the active ed
   expect(select).not.toHaveBeenCalled()
   expect(result.current.error).toMatch(/Choose a saved KCL/)
   await act(() => result.current.chooseProjectPart('main.kcl'))
+  expect(imports).not.toHaveBeenCalled()
   expect(select).toHaveBeenCalledOnce()
   expect(select).toHaveBeenCalledWith(
     {

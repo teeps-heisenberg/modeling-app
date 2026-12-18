@@ -272,7 +272,10 @@ export async function checkBodies(
   lifetime: AbortSignal,
   localFiles?: readonly ProjectArchiveFile[]
 ): Promise<Map<string, ModelFile[]> | Error> {
-  const invalid = selectionError(parts, !!parts[0]?.project?.id)
+  const invalid = selectionError(
+    parts,
+    parts[0]?.project?.id ? 'revision' : 'submission'
+  )
   if (invalid) return new Error(invalid)
   const archives = new Map<string, ArchiveFiles>()
   const local = localFiles && kclFiles(localFiles)

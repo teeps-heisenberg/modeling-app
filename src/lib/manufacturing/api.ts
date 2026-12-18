@@ -162,7 +162,7 @@ export async function submitJob(
     ) ||
     selectionError(
       lines.map((line) => line.part),
-      !!jobId
+      jobId ? 'revision' : 'submission'
     )
   )
     return {

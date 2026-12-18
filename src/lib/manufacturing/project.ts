@@ -139,6 +139,13 @@ export async function resolveCloudOrder(
   if (isErr(saved)) return saved
   if (!project.revision.trim())
     return new Error('Save the project to Zoo Cloud before submitting.')
+  // Ownership can change before the chosen library is acknowledged. A fresh
+  // confirmation must still finish that move, even from a different pane.
+  if (
+    orgId &&
+    order.lines.some(({ part }) => part.project.transferToOrgId === orgId)
+  )
+    saved.metadata.transferToOrgId = orgId
   const lines: Order['lines'] = []
   for (const line of order.lines) {
     const { part } = line
@@ -153,6 +160,7 @@ export async function resolveCloudOrder(
         source: project.title,
         project: {
           ...saved.metadata,
+          destinationLibrary: part.project.destinationLibrary,
           root: part.project.root,
           size: model.byte_size,
         },
@@ -439,7 +447,7 @@ export async function saveCopy(
   const storage = app.registry.required(cloudStorageService)
   const first = order.lines[0].part
   const root = first.project?.root
-  if (!root || !localProjectOpen(app, root))
+  if (!root || root !== copy.root || !localProjectOpen(app, root))
     return new Error('Return to the original local project to submit this job.')
   const dest = orgId
     ? await verifiedDestination(client, orgId, copy)

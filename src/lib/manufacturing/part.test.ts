@@ -27,7 +27,7 @@ it('keeps the KCL entry and resolves its project-relative imports once', async (
   ])
   expect(read).toHaveBeenCalledTimes(2)
   expect(selectionError([part])).toBeUndefined()
-  expect(selectionError([part], true)).toBeTruthy()
+  expect(selectionError([part], 'revision')).toBeTruthy()
 })
 
 it('does not read a non-KCL entry, foreign geometry or a path outside the project', async () => {

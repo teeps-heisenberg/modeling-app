@@ -67,10 +67,10 @@ function validPath(path: string) {
 
 export function selectionError(
   parts: readonly Part[],
-  mode: boolean | 'draft' = false
+  mode: 'draft' | 'submission' | 'revision' = 'submission'
 ) {
   const draft = mode === 'draft'
-  const revision = mode === true
+  const revision = mode === 'revision'
   if (!parts.length || parts.length > 100)
     return 'Choose between 1 and 100 models.'
   const first = parts[0].project

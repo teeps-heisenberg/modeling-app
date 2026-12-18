@@ -451,8 +451,9 @@ export function JobForm({
     const sourceMatches = () =>
       opening &&
       isCurrentOpening(opening) &&
-      opening.project.peek().contents.path === source.root &&
-      opening.project.peek().storage?.projectId === source.id
+      ((opening.project.peek().contents.path === source.root &&
+        opening.project.peek().storage?.projectId === source.id) ||
+        canRetryCopy())
     const originalProject =
       'Return to the original project and review the job again.'
     if (!opening || !sourceMatches()) {
@@ -462,6 +463,7 @@ export function JobForm({
     if (source.id) {
       // Check for pending edits here. The server supplies the revision to submit.
       if (
+        !canRetryCopy() &&
         !app.registry.optional(cloudStorageService)?.savedRevision(source.id)
       ) {
         setError(
@@ -687,7 +689,7 @@ export function JobForm({
 
   const destination = order?.lines[0].part.project
   const targetId = destination?.destinationLibrary ? destination.id : undefined
-  const pinned = !!order?.jobId || !!targetId
+  const pinned = !!order?.jobId
   const preparedProjectIsOpen = () => {
     const session = sessions?.currentSession.value
     return (
@@ -696,13 +698,13 @@ export function JobForm({
       session.project.value.storage?.projectId === targetId
     )
   }
-  const needsOpen =
-    !!targetId &&
-    !preparedProjectIsOpen() &&
-    !(
-      copyHandoff.current?.id === targetId &&
-      !copyProblem(copyHandoff.current.opening, copyHandoff.current.tab)
+  function canRetryCopy() {
+    const copy = copyHandoff.current
+    return (
+      !!copy && copy.id === targetId && !copyProblem(copy.opening, copy.tab)
     )
+  }
+  const needsOpen = !!targetId && !preparedProjectIsOpen() && !canRetryCopy()
 
   return (
     <div className={styles.sections}>
@@ -970,9 +972,7 @@ export function JobForm({
               ? 'Submitting this revision invalidates existing quotes. Your delivery details stay the same.'
               : needsOpen
                 ? 'Open the cloud project to finish submitting your job.'
-                : targetId
-                  ? 'Zoo Manufacturing will use the listed saved files and delivery details to prepare a quote. You can review the quote before placing an order.'
-                  : 'Zoo Manufacturing will use the latest saved version of your project when you submit.'}
+                : 'Zoo Manufacturing will use the latest saved version of your project when you submit.'}
           </p>
           <div className={order.jobId ? styles.actions : styles.stepActions}>
             <ActionButton
@@ -994,19 +994,13 @@ export function JobForm({
               variant="primary"
               disabled={pending || drawingPending}
               onClick={() => {
-                if (!pinned) {
-                  void prepareSubmission()
+                if (targetId && !preparedProjectIsOpen() && !canRetryCopy()) {
+                  void openCloudProject(targetId)
                   return
                 }
-                if (targetId && !preparedProjectIsOpen()) {
-                  const copy = copyHandoff.current
-                  if (
-                    copy?.id !== targetId ||
-                    copyProblem(copy.opening, copy.tab)
-                  ) {
-                    void openCloudProject(targetId)
-                    return
-                  }
+                if (!order.jobId) {
+                  void prepareSubmission()
+                  return
                 }
                 void submitPrepared(order)
               }}

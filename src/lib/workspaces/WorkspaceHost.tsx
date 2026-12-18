@@ -2,7 +2,7 @@ import {
   planPresentations,
   type PresentationOwners,
 } from '@src/lib/workspaces/presentations'
-import type { WorkspaceLibrary } from '@src/lib/workspaces/library'
+import type { WorkspaceSelection } from '@src/lib/workspaces/tabs'
 import { useReducedMotion } from '@src/lib/settings/ReduceMotionContext'
 import { linked, placeStatus, statusKey } from '@src/lib/workspaces/status'
 import {
@@ -73,7 +73,7 @@ type Host = {
   context: AreaContext
   areas: readonly AreaContribution[]
   update: (layout: Layout) => void
-  library?: WorkspaceLibrary
+  selection?: WorkspaceSelection
   companions?: readonly Companion[]
   arrangement?: Arrangement
 }
@@ -674,7 +674,7 @@ export function WorkspaceHost({
   context,
   areas,
   update,
-  library,
+  selection,
   companions = [],
   arrangement,
 }: Host & { layout: Layout }) {
@@ -732,7 +732,7 @@ export function WorkspaceHost({
         surface,
         items,
         reduceMotion,
-        library,
+        selection,
         arrangement?.definition.id
       )
   })

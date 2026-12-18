@@ -3,6 +3,7 @@ import {
   type ChatSelection,
   homeComposerPrompts,
 } from '@src/lib/zookeeper/registry/composer'
+import { waitFor } from 'xstate'
 import { observeService } from '@src/registry/inputs'
 import { syncProjectEdits } from '@src/lib/zookeeper/syncProjectEdits'
 import { editorsService } from '@src/lib/editors/registry/contract'
@@ -951,12 +952,6 @@ const conversationDirectory = defineFactory({
       () => shellProject.value ?? runtime.currentProject.value
     )
     const drawerCount = signal(0)
-    const includeDrawer = computed(
-      () =>
-        !!composer.current.value ||
-        drawerCount.value > 0 ||
-        currentProject.value !== undefined
-    )
     const setPaneOpen = (open: boolean) => {
       if (shellProject.peek()) {
         visibility.current.peek()?.setOpen(zookeeperArea, open)
@@ -1009,30 +1004,12 @@ const conversationDirectory = defineFactory({
     })
     const home: ZookeeperHomeService = {
       history: catalog,
-      watchProject: overviews.watchProject,
       conversationsFor(project) {
         const path = conversationProjectPath(project)
         if (!path) return []
         return listProjectConversations(
           projectConversationInputs(path),
           replays.pending.value
-        )
-      },
-      isPreviewLoading(project) {
-        const path = conversationProjectPath(project)
-        const auth = authInputs.authService.current.value
-        if (
-          !path ||
-          !auth?.isLoggedIn.value ||
-          !auth.user.value?.id ||
-          !fileOperationsInputs.fileOperationsService.current.value
-        )
-          return false
-        const ids = overviews.entries.value.get(path)
-        const pending = replays.pending.value
-        const settled = catalog.initialPageSettled.value
-        return (
-          ids === undefined || ids.some((id) => !settled || pending.has(id))
         )
       },
       cancelConversation(project, id) {
@@ -1062,7 +1039,6 @@ const conversationDirectory = defineFactory({
       },
       setPaneOpen,
     }
-    let stopHomeCatalog: (() => void) | undefined
     let stopOverviews: (() => void) | undefined
     let stopReplays: (() => void) | undefined
     let stopSelection: (() => void) | undefined
@@ -1113,27 +1089,16 @@ const conversationDirectory = defineFactory({
         stopSelection = selection.start()
         stopCatalog = effect(refreshCatalog)
         stopOverviews = effect(() => {
+          const showHistory =
+            !!composer.current.value || currentProject.value !== undefined
           overviews.refresh({
-            projects: homeProjectInputs.homeProjectEntriesFacet.value,
+            projects: showHistory
+              ? homeProjectInputs.homeProjectEntriesFacet.value
+              : [],
             files: fileOperationsInputs.fileOperationsService.current.value,
             environment: environment.value,
             account: accountId.value,
-            includeAllProjects: includeDrawer.value,
           })
-        })
-        stopHomeCatalog = effect(() => {
-          if (includeDrawer.value) return
-          const projects = overviews.entries.value
-          const ids = [...overviews.visibleProjects.value.keys()].flatMap(
-            (path) => projects.get(path) ?? []
-          )
-          // The API pages by creation time. An older chat can have the latest update.
-          void catalog
-            .loadMoreFor(ids)
-            .then((error) => {
-              if (error) reportRejection(error)
-            })
-            .catch(reportRejection)
         })
         stopReplays = effect(() => {
           const auth = authInputs.authService.current.value
@@ -1143,16 +1108,14 @@ const conversationDirectory = defineFactory({
             return
           }
           const recent = !!composer.current.value
-          const visible = overviews.visibleProjects.value
           const discoverMissing = catalog.initialPageSettled.value
           const candidates = new Map<string, number>()
           for (const path of overviews.entries.value.keys()) {
-            if (!includeDrawer.value && !visible.has(path)) continue
             addConversationReplayCandidates(
               candidates,
               projectConversationInputs(path),
               // Recent Chats lists every loaded summary. Don't discover unloaded history.
-              recent ? catalog.entries.value.size : includeDrawer.value ? 3 : 1,
+              recent ? catalog.entries.value.size : 3,
               !recent && discoverMissing
             )
           }
@@ -1177,7 +1140,6 @@ const conversationDirectory = defineFactory({
         stopEnvironment?.()
         stopDraftUser?.()
         setComposerDraftUser(undefined)
-        stopHomeCatalog?.()
         stopOverviews?.()
         stopReplays?.()
         stopSelection?.()
@@ -1467,6 +1429,35 @@ export const zookeeperRuntimeRegistryItem: Factory = defineFactory({
         return Promise.reject(error)
       }
     }
+    function openFileController(file: string) {
+      const controller = projectController.value ?? runtime.session.value
+      if (controller && controller.activeFilePath?.() === file)
+        return controller
+    }
+    function openFileStatus(file: string) {
+      const controller = openFileController(file)
+      if (!controller || controller.showManualConnect.value)
+        return 'unavailable'
+      const id = controller.currentConversationId.value
+      if (
+        controller.isClearingChat.value ||
+        controller.queue.value.length ||
+        (id &&
+          controller.conversationDetails.value.get(id)?.status === 'working')
+      )
+        return 'busy'
+      return 'ready'
+    }
+    function sendOpenPrompt(
+      controller: ZookeeperSessionController,
+      prompt: string,
+      attachments: File[] = []
+    ) {
+      home.setPaneOpen(true)
+      const mode = settingsInputs.settingsService.current.peek()?.current.peek()
+        .app.zookeeperMode
+      controller.sendOrQueue(prompt, mode?.project ?? mode?.user, attachments)
+    }
     const areaLibrary = computed(() => {
       return {
         [AreaType.Zookeeper]: {
@@ -1587,6 +1578,52 @@ export const zookeeperRuntimeRegistryItem: Factory = defineFactory({
           Component: ProjectDrawer,
         })),
         provide(zookeeperQuickPromptService, {
+          openFileStatus,
+          async requestFromOpenFile(file, prompt, attachments, signal) {
+            const controller = openFileController(file)
+            if (!controller || openFileStatus(file) !== 'ready')
+              return new Error(
+                'Zookeeper is not ready for this assembly. Check the project conversation and try again.'
+              )
+            signal.throwIfAborted()
+            const actor = controller.actor
+            const before = actor.getSnapshot().context
+            const count = before.conversation?.exchanges.length ?? 0
+            const conversationId = before.conversationId
+            sendOpenPrompt(controller, prompt, attachments)
+            let failure: Error | undefined
+            await waitFor(
+              actor,
+              ({ context }) => {
+                if (
+                  context.setupFailed ||
+                  (conversationId && context.conversationId !== conversationId)
+                ) {
+                  failure = new Error(
+                    'The Zookeeper conversation changed or disconnected.'
+                  )
+                  return true
+                }
+                const exchange = context.conversation?.exchanges
+                  .slice(count)
+                  .find(
+                    (item) =>
+                      item.request?.type === 'user' &&
+                      item.request.content === prompt
+                  )
+                const response = exchange?.responses.findLast(
+                  (item) => 'end_of_stream' in item || 'error' in item
+                )
+                if (response && 'error' in response)
+                  failure = new Error(response.error.detail)
+                return !!response
+              },
+              { signal, timeout: 300_000 }
+            )
+            if (failure) return failure
+            await controller.waitForProjectEdits()
+            return undefined
+          },
           attach(controller, session) {
             const current = { controller, opening: session }
             presentation.value = current

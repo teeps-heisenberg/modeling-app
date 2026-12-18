@@ -66,7 +66,6 @@ export const composerLauncher = factory({
 export type ChatSelection = {
   project: ChatProject
   conversationId: string | null
-  composerTop?: number
 }
 
 export function createComposerSessions() {
@@ -106,16 +105,8 @@ export function createComposerSessions() {
     setActiveKey(key?: string) {
       activeKey.value = key
     },
-    select(
-      project: ChatProject,
-      conversationId?: string,
-      composerTop?: number
-    ) {
-      selection.value = {
-        project,
-        conversationId: conversationId ?? null,
-        composerTop,
-      }
+    select(project: ChatProject, conversationId?: string) {
+      selection.value = { project, conversationId: conversationId ?? null }
     },
     takeSelection(request: ChatSelection | undefined) {
       if (!request || request === lastSelection) return

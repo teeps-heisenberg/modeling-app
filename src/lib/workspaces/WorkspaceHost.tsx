@@ -1,8 +1,8 @@
+import type { WorkspaceSelection } from '@src/lib/workspaces/tabs'
 import {
   planPresentations,
   type PresentationOwners,
 } from '@src/lib/workspaces/presentations'
-import type { WorkspaceSelection } from '@src/lib/workspaces/tabs'
 import { useReducedMotion } from '@src/lib/settings/ReduceMotionContext'
 import { linked, placeStatus, statusKey } from '@src/lib/workspaces/status'
 import {
@@ -34,6 +34,7 @@ import {
 import { changeType, moveArea } from '@src/lib/workspaces/layoutEdits'
 import type { Arrangement } from '@src/lib/workspaces/layout'
 import styles from './AreaHeader.module.css'
+import { flushSync } from 'react-dom'
 import { useSignals } from '@preact/signals-react/runtime'
 import {
   Fragment,
@@ -41,6 +42,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type UIEvent,
   type CSSProperties,
 } from 'react'
 import {
@@ -69,17 +71,21 @@ import {
   type Layout,
 } from '@src/lib/workspaces/layout'
 import { areaChoices } from '@src/lib/workspaces/matching'
+import { tabAreaView } from '@src/lib/workspaces/tabArea'
+
 type Host = {
+  selection?: WorkspaceSelection
+  revealHeaders?: boolean
   context: AreaContext
   areas: readonly AreaContribution[]
   update: (layout: Layout) => void
-  selection?: WorkspaceSelection
   companions?: readonly Companion[]
   arrangement?: Arrangement
 }
 
 type TreeHost = Omit<Host, 'update'> & {
   change: (id: string, change: (node: Layout) => Layout) => void
+  toggle: (item: LayoutLeaf) => void
   primary?: string
   commandOwners: Set<string>
   duplicates: Set<string>
@@ -101,14 +107,24 @@ function AreaContent({
   const { context } = host
   if (area.scope === 'global')
     return (
-      <area.Component>
-        {context.scope === 'global' ? context.content?.get(area.id) : undefined}
-      </area.Component>
+      <area.Component
+        welcome={
+          context.scope === 'global'
+            ? (context.welcome ?? context.content?.get('home.welcome'))
+            : null
+        }
+        libraries={
+          context.scope === 'global'
+            ? (context.libraries ?? context.content?.get('home.libraries'))
+            : null
+        }
+      />
     )
   if (context.scope === 'global') return null
   if (area.scope === 'project')
     return (
       <area.Component
+        sceneLifetime={context.sceneLifetime}
         opening={context.opening}
         openFile={context.openFile}
         active={context.active}
@@ -207,6 +223,23 @@ function AreaIndicator({
   )
 }
 
+function AreaToggleIcon({ collapsed }: { collapsed: boolean }) {
+  return (
+    <svg
+      aria-hidden
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    >
+      <path d="M3.75 8h8.5" />
+      {collapsed && <path d="M8 3.75v8.5" />}
+    </svg>
+  )
+}
+
 function CollapsedBadge({ area }: { area?: AreaContribution }) {
   useSignals()
   const count = area?.scope === 'global' ? area.badge?.value : undefined
@@ -267,7 +300,7 @@ function AreaHeader({
     <header
       ref={header}
       data-rail-id={layout.collapsed ? layout.id : undefined}
-      className={`flex h-9 shrink-0 items-center gap-1 border-b b-4 bg-2 p-1 ${layout.collapsed ? styles.tile : ''}`}
+      className={`flex h-9 shrink-0 items-center gap-1 px-1.5 py-1 ${layout.collapsed ? styles.tile + ' bg-default' : ''}`}
     >
       {host.edit.arranging && (
         <MoveHandle edit={host.edit} item={layout} label={label} />
@@ -334,23 +367,41 @@ function AreaHeader({
         aria-label={action}
         aria-expanded={!layout.collapsed}
         className="relative m-0 grid h-7 w-7 shrink-0 place-items-center rounded border-0 bg-transparent p-0 text-2 hover:bg-3 hover:text-default focus-visible:outline focus-visible:outline-primary"
-        onClick={() =>
-          host.change(layout.id, () => ({
-            ...layout,
-            autoCollapse: undefined,
-            collapsed: !layout.collapsed,
-          }))
-        }
+        onClick={() => host.toggle(layout)}
       >
-        <CustomIcon
-          name={layout.collapsed ? 'caretDown' : 'caretUp'}
-          aria-hidden
-          className="h-4 w-4"
-        />
+        <AreaToggleIcon collapsed={!!layout.collapsed} />
         {layout.collapsed && <CollapsedBadge area={area} />}
       </button>
     </header>
   )
+}
+
+const scrollbarFades = new WeakMap<HTMLElement, Animation>()
+
+function revealScrollbar({ currentTarget, target }: UIEvent<HTMLElement>) {
+  if (!(target instanceof HTMLElement) || !currentTarget.contains(target))
+    return
+  const fade = scrollbarFades.get(target)
+  if (fade?.playState === 'running') {
+    fade.currentTime = 0
+    return
+  }
+  const reduced =
+    !!target.closest('[data-reduce-motion]') ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const animation = target.animate(
+    [
+      { scrollbarColor: 'oklch(var(--_foreground-3)) transparent' },
+      { scrollbarColor: 'transparent transparent' },
+    ],
+    {
+      delay: 650,
+      duration: reduced ? 0 : 300,
+      fill: 'backwards',
+      easing: 'ease-out',
+    }
+  )
+  scrollbarFades.set(target, animation)
 }
 
 function Area({ host, layout }: { host: TreeHost; layout: LayoutLeaf }) {
@@ -391,7 +442,10 @@ function Area({ host, layout }: { host: TreeHost; layout: LayoutLeaf }) {
     <section
       aria-label={label}
       tabIndex={-1}
-      className={`${styles.area} ${styles.tile} bg-default`}
+      data-area-id={layout.id}
+      data-area-type={layout.areaId}
+      onScrollCapture={revealScrollbar}
+      className={`${styles.area} ${styles.tile} bg-default ${host.edit.reveal && !host.edit.arranging ? styles.reveal : ''}`}
     >
       <AreaHeader host={host} layout={layout} menu={setTarget} />
       {host.edit.arranging && !host.edit.source && (
@@ -479,7 +533,7 @@ function Rail({
       role="toolbar"
       aria-label="Collapsed areas"
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
-      className={`${styles.tile} flex shrink-0 gap-1 bg-2 p-1 [writing-mode:horizontal-tb] ${vertical ? 'w-9 flex-col overflow-y-auto' : 'h-9 overflow-x-auto'}`}
+      className={`${styles.tile} flex shrink-0 gap-1 bg-default p-1 [writing-mode:horizontal-tb] ${vertical ? 'w-9 flex-col overflow-y-auto' : 'h-9 overflow-x-auto'}`}
     >
       {items.map((item) => {
         const area = host.areas.find(
@@ -511,11 +565,7 @@ function Rail({
               onClick={() =>
                 host.edit.source
                   ? host.edit.drop(item.id, 'swap')
-                  : host.change(item.id, () => ({
-                      ...item,
-                      autoCollapse: undefined,
-                      collapsed: false,
-                    }))
+                  : host.toggle(item)
               }
               className="relative m-0 flex min-h-7 min-w-7 shrink-0 items-center justify-center gap-1 rounded border-0 bg-transparent p-0 text-2 hover:bg-3 hover:text-default focus-visible:outline focus-visible:outline-primary"
             >
@@ -525,16 +575,7 @@ function Rail({
                 className="h-5 w-5"
               />
               <CollapsedBadge area={area} />
-              {labels && (
-                <>
-                  <span>{label}</span>
-                  <CustomIcon
-                    name="caretDown"
-                    aria-hidden
-                    className="h-4 w-4"
-                  />
-                </>
-              )}
+              {labels && <span>{label}</span>}
             </button>
             <AreaIndicator host={host} layout={item} />
           </div>
@@ -619,7 +660,7 @@ function ExpandedSplit({ node, host }: { node: Split; host: TreeHost }) {
       ref={group}
       direction={node.direction}
       style={{ gap: gutter }}
-      className="min-h-0 min-w-0 flex-1"
+      className={`${styles.surface} min-h-0 min-w-0 flex-1`}
     >
       {children.map((c) => {
         const { child, index, items } = c
@@ -654,7 +695,7 @@ function ExpandedSplit({ node, host }: { node: Split; host: TreeHost }) {
               />
             )}
             <Panel
-              className="flex min-h-0 min-w-0 flex-col"
+              className={`flex min-h-0 min-w-0 flex-col ${host.edit.arranging ? 'app-motion:transition-[flex-grow] app-motion:duration-[50ms] app-motion:ease-out' : ''}`}
               id={child.id}
               order={index}
               minSize={minimums[position]}
@@ -669,17 +710,69 @@ function ExpandedSplit({ node, host }: { node: Split; host: TreeHost }) {
   )
 }
 
+function toggleArea(
+  surface: HTMLElement | null,
+  item: LayoutLeaf,
+  update: () => void
+) {
+  if (
+    !surface ||
+    !('startViewTransition' in surface) ||
+    surface.matches(':active-view-transition') ||
+    surface.querySelector(':active-view-transition') ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+    return update()
+
+  const id = CSS.escape(item.id)
+  const target = () =>
+    surface
+      .querySelector(`[data-area-id="${id}"], [data-rail-id="${id}"]`)
+      ?.closest<HTMLElement>('.' + styles.tile)
+
+  const before = target()
+  if (!before) return update()
+  // A split disappears when its last expanded panel collapses.
+  const group = before.closest<HTMLElement>(
+    item.collapsed
+      ? '[data-panel-group]'
+      : '[data-panel-group]:has(> [data-layout-divider])'
+  )
+  const scope = (group ?? surface) as HTMLElement & {
+    startViewTransition: Document['startViewTransition']
+  }
+  before.style.viewTransitionName = 'toggled'
+  let after: HTMLElement | undefined | null
+  const transition = scope.startViewTransition({
+    types: [item.collapsed ? 'expand' : 'collapse'],
+    update() {
+      flushSync(update)
+      before.style.viewTransitionName = ''
+      after = target()
+      if (after) after.style.viewTransitionName = 'toggled'
+    },
+  })
+  void transition.finished.then(() => {
+    if (after) after.style.viewTransitionName = ''
+  })
+}
+
 export function WorkspaceHost({
   layout: savedLayout,
   context,
   areas,
-  update,
   selection,
+  update: saveLayout,
+  revealHeaders,
   companions = [],
   arrangement,
 }: Host & { layout: Layout }) {
   useSignals()
-  const layout = areaVisibility(savedLayout, areas)
+  const { layout, update } = tabAreaView(
+    arrangement,
+    areaVisibility(savedLayout, areas),
+    saveLayout
+  )
   const available =
     context.scope !== 'global' && context.active
       ? context.editors.areaState(context.active).value.available
@@ -689,6 +782,10 @@ export function WorkspaceHost({
   const [source, pick] = useState<string>()
   const arranging = arrangement?.arranging.value ?? false
   const { choices, disabled } = areaChoices(areas, context.scope, available)
+  for (const { areaId, scope } of arrangement?.definition.optionalAreas ?? []) {
+    if (!areas.some((a) => a.id === areaId && a.scope === scope))
+      disabled.add(areaId)
+  }
   if (leaves(layout).every((a) => disabled.has(a.areaId))) disabled.clear()
   const items = leaves(layout).filter((a) => !disabled.has(a.areaId))
   const owners = useRef<PresentationOwners>(new Map())
@@ -737,6 +834,7 @@ export function WorkspaceHost({
       )
   })
   const edit: Editing = {
+    reveal: revealHeaders ?? false,
     pins(item) {
       if (!arrangement) return []
       const status = arrangement.statusBar.value
@@ -781,6 +879,16 @@ export function WorkspaceHost({
     commandOwners,
     duplicates,
     primary,
+    toggle: (item) =>
+      toggleArea(reduceMotion ? null : drag.surface.current, item, () =>
+        update(
+          updateLayout(layout, item.id, () => ({
+            ...item,
+            autoCollapse: undefined,
+            collapsed: !item.collapsed,
+          }))
+        )
+      ),
     change: (id, change) => update(updateLayout(layout, id, change)),
   }
   return (
@@ -800,7 +908,7 @@ export function WorkspaceHost({
         <div
           ref={drag.surface}
           data-layout-surface=""
-          className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]"
+          className={`${styles.surface} relative isolate flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]`}
         >
           <Tree node={layout} host={host} />
           {edit.arranging && (

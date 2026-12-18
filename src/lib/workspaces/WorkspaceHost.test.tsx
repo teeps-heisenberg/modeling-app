@@ -3,6 +3,7 @@ import { useSignals } from '@preact/signals-react/runtime'
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -112,7 +113,7 @@ it('slides the whole Workspace in opposite directions when switching back and fo
         layout={arrangement.get()}
         update={arrangement.set}
         areas={areas}
-        context={{ scope: 'global' }}
+        context={{ scope: 'global', welcome: null, libraries: null }}
       />
     )
   }
@@ -169,8 +170,8 @@ it('offers only types in the current scope and replaces the content and menu tog
   })
   await user.click(first.getByRole('button', { name: 'Show area types' }))
   expect(picker).toHaveFocus()
-  expect(picker.selectionStart).toBe(0)
-  expect(picker.selectionEnd).toBe('Welcome'.length)
+  expect(picker).toHaveValue('')
+  expect(picker).toHaveAttribute('placeholder', 'Search area type')
   expect(screen.queryByRole('option', { name: 'Files' })).toBeNull()
   await user.click(screen.getByRole('option', { name: 'Usage' }))
   expect(first.queryByText('Getting started')).toBeNull()
@@ -240,7 +241,7 @@ it('keeps keyboard focus when another Area opens beside the focused Area', async
         layout={layout}
         update={vi.fn()}
         areas={areas}
-        context={{ scope: 'global' }}
+        context={{ scope: 'global', welcome: null, libraries: null }}
       />
     )
   }
@@ -296,7 +297,7 @@ it('searches compatible Areas and adds a keyboard selection to the draft', async
         layout={current.get()}
         update={current.set}
         areas={areas}
-        context={{ scope: 'global' }}
+        context={{ scope: 'global', welcome: null, libraries: null }}
       />
     )
   }
@@ -352,6 +353,25 @@ it('opens options from the Area picker by keyboard without changing the type', a
   expect(screen.queryByRole('menu')).toBeNull()
 })
 
+it('restarts the scrollbar fade only on the element being scrolled', () => {
+  render(<Example />)
+  const first = screen.getByText('Getting started')
+  const second = screen.getByText('API calls')
+  const fade = { playState: 'running', currentTime: 150 }
+  const animate = vi.fn(() => fade)
+  const other = vi.fn()
+  Object.assign(first, { animate })
+  Object.assign(second, { animate: other })
+  fireEvent.scroll(first)
+  fireEvent.scroll(first)
+  expect(animate).toHaveBeenCalledTimes(1)
+  expect(fade.currentTime).toBe(0)
+  expect(other).not.toHaveBeenCalled()
+  fade.playState = 'finished'
+  fireEvent.scroll(first)
+  expect(animate).toHaveBeenCalledTimes(2)
+})
+
 it.each(['vertical', 'horizontal'] as const)(
   'keeps manual collapse and shows unread activity in a %s split',
   async (direction) => {
@@ -382,7 +402,7 @@ it.each(['vertical', 'horizontal'] as const)(
           layout={layout}
           update={update}
           areas={[chats, ...areas]}
-          context={{ scope: 'global' }}
+          context={{ scope: 'global', welcome: null, libraries: null }}
         />
       )
     }

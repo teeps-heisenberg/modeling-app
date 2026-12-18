@@ -105,6 +105,15 @@ test(
           .getByRole('region', { name: 'Recent Chats' })
           .getByRole('button', { name: /Gear rack.*Add relief holes/ })
       ).toBeVisible({ timeout: 15_000 })
+      const cards = page
+        .getByRole('region', { name: 'Libraries', exact: true })
+        .getByRole('listitem')
+        .filter({ has: page.getByTestId('project-link') })
+      await expect(cards.getByRole('link', { name: /Gear rack/ })).toBeVisible()
+      await expect(cards.getByRole('textbox')).toHaveCount(0)
+      await expect(
+        cards.getByRole('button', { name: / for Gear rack$/ })
+      ).toHaveCount(0)
     }
     await page.goto(`/project/${projectId}`)
     await expectProjectAndChat()
@@ -293,46 +302,76 @@ test(
   }
 )
 
+async function mockReadOnlyCloudProject(context: BrowserContext) {
+  await mockClientErrorReports(context)
+  const remote = await mockCloudStorage(context)
+  remote.project.files['project.toml'] =
+    'default_file = "main.kcl"\n[settings.modeling]\nbase_unit = "cm"\n'
+  const project = {
+    ...cloudProjectResponse(remote.project),
+    library_id: 'dataset',
+    access: {
+      scope: 'organization',
+      can_edit: false,
+      can_delete: false,
+      can_manage_organization: false,
+    },
+  }
+  await context.route('**/user/project-libraries**', (route) =>
+    route.fulfill({
+      json: {
+        items: [{ id: 'dataset', name: 'Dataset', source: 'org_dataset' }],
+        next_page: null,
+      },
+    })
+  )
+  await context.route('**/user/projects**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET' && path === `/user/projects/${projectId}`)
+      return route.fulfill({ json: project })
+    if (request.method() === 'GET' && path === '/user/projects')
+      return route.fulfill({ json: { items: [project], next_page: null } })
+    return route.fallback()
+  })
+  return remote
+}
+
+test(
+  'compact Libraries shows view-only access beside the title and keeps the preview clear',
+  { tag: ['@web', '@browsers'] },
+  async ({ context, page }, testInfo) => {
+    await mockReadOnlyCloudProject(context)
+    await setup(context, page, testInfo, [], {
+      reload: false,
+    })
+    await page.goto('/home?workspace=design')
+    const library = page.getByRole('region', { name: 'Libraries', exact: true })
+    const link = library.getByTestId('project-link')
+    const badge = link
+      .getByTestId('project-title')
+      .getByTestId('project-status-badge')
+    await expect(badge).toBeVisible({ timeout: 15_000 })
+    await expect(badge).toContainText('View-only')
+    await expect(link.getByTestId('project-status-badge')).toHaveCount(1)
+    await expect(link).toHaveAccessibleDescription(/view-only access/)
+    await badge.hover()
+    await expect(
+      link.getByTestId('project-title').getByText(/You have view-only access/)
+    ).toBeVisible()
+  }
+)
+
 test(
   'opens a read-only cloud project without initializing project metadata',
   { tag: ['@web', '@browsers', '@zookeeper'] },
   async ({ context, page }, testInfo) => {
-    await mockClientErrorReports(context)
-    const remote = await mockCloudStorage(context)
+    const remote = await mockReadOnlyCloudProject(context)
     let zookeeperConnections = 0
     await page.routeWebSocket('**/ws/ml/copilot**', () => {
       zookeeperConnections += 1
     })
-    remote.project.files['project.toml'] =
-      'default_file = "main.kcl"\n[settings.modeling]\nbase_unit = "cm"\n'
     const originalFiles = { ...remote.project.files }
-    const project = {
-      ...cloudProjectResponse(remote.project),
-      library_id: 'dataset',
-      access: {
-        scope: 'organization',
-        can_edit: false,
-        can_delete: false,
-        can_manage_organization: false,
-      },
-    }
-    await context.route('**/user/project-libraries**', (route) =>
-      route.fulfill({
-        json: {
-          items: [{ id: 'dataset', name: 'Dataset', source: 'org_dataset' }],
-          next_page: null,
-        },
-      })
-    )
-    await context.route('**/user/projects**', async (route) => {
-      const request = route.request()
-      const path = new URL(request.url()).pathname
-      if (request.method() === 'GET' && path === `/user/projects/${projectId}`)
-        return route.fulfill({ json: project })
-      if (request.method() === 'GET' && path === '/user/projects')
-        return route.fulfill({ json: { items: [project], next_page: null } })
-      return route.fallback()
-    })
     await setup(context, page, testInfo)
     await page.goto('/home')
     await waitForAppLoad(page)
@@ -1318,5 +1357,45 @@ test(
     ).toBe(false)
     expect(remote.downloads).toHaveLength(downloadsBeforeDeletion)
     expect(remote.uploads).toHaveLength(initialUploads)
+  }
+)
+
+test(
+  'opens an assembly guide from Markdown files in cloud storage after reload',
+  { tag: '@web' },
+  async ({ context, page }, testInfo) => {
+    await mockClientErrorReports(context)
+    const remote = await mockCloudStorage(context)
+    remote.project.files['instructions/guide.md'] =
+      '# Engine guide\n\n[Assembly](../main.kcl)\n\n1. [Fit the pin](steps/pin.md)'
+    remote.project.files['instructions/steps/pin.md'] =
+      '## Fit the pin\n\nSeat the **pin**.'
+    await setup(context, page, testInfo, [], {
+      reload: false,
+      useDefaultWorkspace: true,
+    })
+    await page.goto(`/project/${projectId}?workspace=project`)
+    const picker = page
+      .getByRole('region', { name: /^(Project Files|Assembly Guide)$/ })
+      .getByRole('combobox', { name: 'Area type' })
+    const guide = page.getByRole('region', {
+      name: 'Assembly Guide',
+      exact: true,
+    })
+    for (let visit = 0; visit < 2; visit++) {
+      if (visit) await page.reload()
+      if ((await picker.inputValue()) !== 'Assembly Guide') {
+        await picker.press('ArrowDown')
+        await picker.fill('Assembly Guide')
+        await expect(
+          page.getByRole('option', { name: 'Assembly Guide', exact: true })
+        ).toBeVisible()
+        await picker.press('Enter')
+      }
+      await expect(
+        guide.getByRole('heading', { name: 'Fit the pin' })
+      ).toBeVisible()
+      await expect(guide.locator('strong')).toHaveText('pin')
+    }
   }
 )

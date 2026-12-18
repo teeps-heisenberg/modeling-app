@@ -272,6 +272,11 @@ export function createProjectWorkspace(
         view,
         workspace,
         arrangement,
+        revealArea:
+          location.state?.revealArea?.href === href &&
+          location.state.workspaceTabId === tabId
+            ? location.state.revealArea
+            : undefined,
         shared,
         options: [...options, ...globalWorkspaceOptions(globals)],
         settingsHref: workspaceSettingsHref(location),
@@ -289,19 +294,19 @@ export function createProjectWorkspace(
               )
           : undefined,
 
-        select: (id: string) =>
-          navigate(
-            globals.some((item) => item.workspace.id === id)
-              ? PATHS.HOME + '?workspace=' + encodeURIComponent(id)
-              : publish(binding, id),
-            {
-              replace: !onProjectRoute,
-              state: {
-                ...workspaceTabHistory(tabId ?? ''),
-                newHomeProject: location.state?.newHomeProject,
-              },
-            }
-          ),
+        select: (id: string, areaId?: string) => {
+          const destination = globals.some((item) => item.workspace.id === id)
+            ? PATHS.HOME + '?workspace=' + encodeURIComponent(id)
+            : publish(binding, id)
+          return navigate(destination, {
+            replace: !onProjectRoute,
+            state: {
+              ...workspaceTabHistory(tabId ?? ''),
+              newHomeProject: location.state?.newHomeProject,
+              ...(areaId && { revealArea: { href: destination, areaId } }),
+            },
+          })
+        },
       },
     }
   })

@@ -41,16 +41,16 @@ export function useOpenWorkspace(section: Section) {
       return
     }
     const tabs = registry.optional(workspaceTabsService)
-    if (
-      params.action === 'new-job' &&
-      registry.optional(factoryJobActionsService)?.start(tabs?.selection.peek())
-    )
-      return
+    const job =
+      params.action === 'new-job'
+        ? registry.optional(factoryJobActionsService)
+        : undefined
+    if (job?.start()) return
     void openHomeTab(
       tabs,
       registry.required(routerService).navigate,
       workspace,
-      area,
+      job ? 'factory.jobs' : area,
       params
     ).catch(reportRejection)
   }

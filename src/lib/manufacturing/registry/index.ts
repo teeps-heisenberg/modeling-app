@@ -23,6 +23,7 @@ import {
   navigationFacet,
   workspaceAreasFacet,
   workspaceDefinitionsFacet,
+  workspaceTabsService,
   type AreaContribution,
 } from '@src/lib/workspaces/registry/contract'
 import { observeService } from '@src/registry/inputs'
@@ -35,8 +36,11 @@ import {
 
 const account = factory({
   key: 'factory.account',
-  dependencies: { auth: observeService(authService) },
-  create: ({ auth }) => {
+  dependencies: {
+    auth: observeService(authService),
+    tabs: observeService(workspaceTabsService),
+  },
+  create: ({ auth, tabs }) => {
     const state = signal<FactoryState>({
       message: 'Checking Zoo Manufacturing access…',
     })
@@ -45,17 +49,21 @@ const account = factory({
       items: [
         provide(factoryService, state),
         provide(factoryJobActionsService, {
-          start(tab) {
+          start() {
             const value = state.peek()
             if ('account' in value) {
               const { draft, pending } = value.account
               if (draft.peek().receipt && !pending.peek()) draft.value = {}
             }
-            const target = tab?.options.find(({ id }) =>
-              isManufactureProject(id)
+            const tab = tabs.current.peek()?.selection.peek()
+            if (!tab || tab.workspace.defaultScope === 'global') return false
+            // A supporting file can enter Manufacture without offering it as its default editor.
+            const target =
+              tab.options.find(({ id }) => isManufactureProject(id))?.id ??
+              otherFile.workspace.id
+            void Promise.resolve(tab.select(target, 'factory.part')).catch(
+              reportRejection
             )
-            if (!tab || !target) return false
-            void Promise.resolve(tab.select(target.id)).catch(reportRejection)
             return true
           },
         }),

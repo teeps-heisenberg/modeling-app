@@ -30,7 +30,8 @@ import {
   matchKeymapKeystrokes,
 } from '@src/registry/contracts/keymap'
 import { area } from '@src/lib/workspaces/presets'
-import { createArrangement } from '@src/lib/workspaces/layout'
+import { createArrangement, leaves } from '@src/lib/workspaces/layout'
+import { removeArea } from '@src/lib/workspaces/layoutEdits'
 import { HomeWorkspace } from '@src/lib/home/HomeWorkspace'
 import { HomeAppHeader } from '@src/routes/HomeAppHeader'
 import {
@@ -1759,6 +1760,18 @@ describe('project screen', () => {
     expect(router.state.location.search).toBe(
       '?workspace=manufacture&action=new-job'
     )
+    const form = () =>
+      screen.findByRole('button', { name: 'Collapse New Manufacturing Job' })
+    fireEvent.click(await form())
+    expect(
+      await screen.findByRole('button', {
+        name: 'Expand New Manufacturing Job',
+      })
+    ).toBeVisible()
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Submit a New Job' })
+    )
+    expect(await form()).toBeVisible()
     router.dispose()
   })
   it('opens Manufacture in the active KCL tab from Design without quick specs', async ({
@@ -1773,6 +1786,11 @@ describe('project screen', () => {
     ])
     const session = openProject('Bracket', [
       { name: 'main.kcl', path: '/projects/Bracket/main.kcl', children: null },
+      {
+        name: 'drawing.pdf',
+        path: '/projects/Bracket/drawing.pdf',
+        children: null,
+      },
     ])
     const path = '/local/%2Fprojects%2FBracket?file=main.kcl&workspace='
     const router = createMemoryRouter(
@@ -1801,11 +1819,12 @@ describe('project screen', () => {
     fireEvent.click(
       screen.getByRole('button', { name: 'Expand Manufacturing' })
     )
-    const start = await screen.findByRole('button', {
-      name: 'Submit a New Job',
-    })
+    const start = async () =>
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Submit a New Job' })
+      )
     expect(screen.queryByLabelText('Material')).toBeNull()
-    fireEvent.click(start)
+    await start()
     await waitFor(() =>
       expect(
         router.state.location.pathname + router.state.location.search
@@ -1813,9 +1832,47 @@ describe('project screen', () => {
     )
     expect(tabs.activeId.peek()).toBe(tab)
     expect(screen.queryByRole('button', { name: shortcut })).toBeNull()
+    const visibleForm = () =>
+      screen.findByRole('button', { name: 'Collapse New Manufacturing Job' })
+    fireEvent.click(await visibleForm())
     expect(
-      await screen.findByRole('region', { name: 'New Manufacturing Job' })
+      await screen.findByRole('button', {
+        name: 'Expand New Manufacturing Job',
+      })
     ).toBeVisible()
+    await act(() => router.navigate(-1))
+    await header.findByRole('button', { name: shortcut })
+    await start()
+    expect(await visibleForm()).toBeVisible()
+    const layout = tabs.selection.peek()?.arrangement
+    if (!layout) throw new Error('Missing Manufacture layout')
+    const job = leaves(layout.get()).find(
+      (item) => item.areaId === 'factory.part'
+    )
+    if (!job) throw new Error('Missing job form')
+    act(() => layout.set(removeArea(layout.get(), job.id)))
+    expect(
+      screen.queryByRole('region', { name: 'New Manufacturing Job' })
+    ).toBeNull()
+    await start()
+    expect(await visibleForm()).toBeVisible()
+    expect(tabs.activeId.peek()).toBe(tab)
+
+    const drawing = '/local/%2Fprojects%2FBracket?file=drawing.pdf&workspace='
+    await act(() =>
+      router.navigate(drawing + 'code', { state: { workspaceTabId: tab } })
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Expand Manufacturing' })
+    )
+    await start()
+    await waitFor(() =>
+      expect(
+        router.state.location.pathname + router.state.location.search
+      ).toBe(drawing + 'manufacture-file')
+    )
+    expect(await visibleForm()).toBeVisible()
+    expect(tabs.activeId.peek()).toBe(tab)
   })
   it('switches a single global tab between Home and Interface and restores Home on Back', async () => {
     await installHomeWorkspaces()

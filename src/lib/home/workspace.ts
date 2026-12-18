@@ -9,6 +9,7 @@ import {
   computed,
   effect,
   signal,
+  untracked,
   type ReadonlySignal,
 } from '@preact/signals-core'
 import { PATHS } from '@src/lib/routePaths'
@@ -115,7 +116,8 @@ export function createHomeWorkspace({
       const current = store.arrangement(id, workspace.id, () =>
         createArrangement(workspace, undefined, undefined, () => areas.value)
       )
-      const root = current.get()
+      // Reveal once on navigation. A later collapse must not replay the request.
+      const root = untracked(() => current.get())
       const next = openLayout(root, area)
       if (next instanceof Error) {
         toast.error(next.message)

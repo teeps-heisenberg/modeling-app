@@ -125,7 +125,7 @@ export type ActiveWorkspace = {
   workspace: Workspace
   arrangement: Arrangement
   options: readonly Workspace[]
-  select: (id: string) => void | Promise<void>
+  select: (id: string, areaId?: string) => void | Promise<void>
 }
 
 export function createWorkspaceTabs(library = createWorkspaceLibrary()) {

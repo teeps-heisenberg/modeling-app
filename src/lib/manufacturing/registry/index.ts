@@ -178,6 +178,7 @@ function manufactureWorkspace(
     priority: -1,
     workspace: {
       id,
+      globalId: 'manufacture',
       label: 'Manufacture',
       defaultScope: scope,
       defaultVersion: 5,

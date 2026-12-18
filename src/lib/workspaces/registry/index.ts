@@ -64,6 +64,7 @@ function design(scope: Workspace['defaultScope']): WorkspaceCandidate {
     workspace: {
       statusBar,
       id: { global: 'design', project: 'project', file: 'modeling' }[scope],
+      globalId: 'design',
       label: 'Design',
       defaultScope: scope,
       defaultVersion: { global: 2, project: 7, file: 9 }[scope],
@@ -94,6 +95,7 @@ function interfaceWorkspace(
         project: 'interface-project',
         file: 'interface-file',
       }[scope],
+      globalId: 'api',
       label: 'Interface',
       defaultScope: scope,
       defaultVersion: 3,
@@ -147,6 +149,7 @@ export const presets: WorkspaceCandidate[] = [
     workspace: {
       statusBar,
       id: 'code',
+      globalId: 'design',
       label: 'Design',
       defaultScope: 'file',
       defaultVersion: 1,

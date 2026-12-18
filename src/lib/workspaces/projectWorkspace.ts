@@ -145,7 +145,7 @@ export function createProjectWorkspace(
         ? inputs.definitions.value.filter(
             (candidate) =>
               matchesWorkspace(candidate, { tab: { scope: 'global' } }) &&
-              candidate.workspace.id !== 'home.dashboard'
+              !options.some((item) => item.globalId === candidate.workspace.id)
           )
         : []
     const definition = workspace === newProjectHome ? homePreview : workspace

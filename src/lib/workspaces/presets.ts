@@ -91,6 +91,7 @@ function projectHome(preview: boolean): Workspace {
   if (preview) children.push(area('modeling-scene', 'file', 'kcl.modeling'))
   return {
     id: 'home.preview',
+    globalId: 'home.dashboard',
     statusBar,
     label: 'Home',
     defaultScope: 'file',

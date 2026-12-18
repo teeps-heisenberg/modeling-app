@@ -33,6 +33,8 @@ export const emptyId = 'workspace.empty'
 
 export interface Workspace {
   id: string
+  /** Global preset this Workspace replaces in the picker while a project is open. */
+  globalId?: string
   label: string
   defaultScope: Scope
   fileRules?: readonly (typeof WorkspaceFileRule.Type)[]

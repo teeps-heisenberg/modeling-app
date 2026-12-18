@@ -70,25 +70,28 @@ it('installs a project area and opens it once beside Zookeeper, retaining the De
   const opened = showAnalysis(design)
   expect(leaves(opened).slice(-4)).toEqual([
     area('analysis', 'project'),
-    area('factory.make', 'project', 'factory.make', true),
+    area('manufacturing', 'global', 'manufacturing', true),
     recentChats,
     area('ttc', 'project'),
   ])
   expect(showAnalysis(opened)).toBe(opened)
   const chat = area('ttc', 'project')
-  const make = area('factory.make', 'project')
+  const manufacturing = area('manufacturing', 'global')
   expect(
     showAnalysis({
       kind: 'split',
       id: 'design',
       direction: 'horizontal',
       sizes: [45, 55],
-      children: [make, chat],
+      children: [manufacturing, chat],
     })
   ).toMatchObject({
     direction: 'horizontal',
     children: [
-      { direction: 'vertical', children: [{ areaId: 'analysis' }, make] },
+      {
+        direction: 'vertical',
+        children: [{ areaId: 'analysis' }, manufacturing],
+      },
       chat,
     ],
   })
@@ -103,16 +106,19 @@ it('installs a project area and opens it once beside Zookeeper, retaining the De
       {
         children: [
           { areaId: 'analysis', collapsed: false },
-          { areaId: 'factory.make', collapsed: true },
+          { areaId: 'manufacturing', collapsed: true },
         ],
       },
       { areaId: 'ttc' },
     ],
   })
-  expect(showAnalysis(make)).toMatchObject({
+  expect(showAnalysis(manufacturing)).toMatchObject({
     direction: 'horizontal',
     children: [
-      { direction: 'vertical', children: [{ areaId: 'analysis' }, make] },
+      {
+        direction: 'vertical',
+        children: [{ areaId: 'analysis' }, manufacturing],
+      },
       { areaId: 'ttc' },
     ],
   })

@@ -142,6 +142,62 @@ describe('Workspace arrangements', () => {
     expect(restored.problem.value).toBeUndefined()
   })
 
+  it('replaces retired Manufacturing panes in place on load and reset', () => {
+    const retired = {
+      kind: 'split',
+      id: 'custom-tools',
+      direction: 'vertical',
+      sizes: [20, 50, 30],
+      children: [
+        area('project-quote', 'project', 'factory.make', true),
+        area('start-quote', 'global', 'home.manufacture'),
+        area('manufacturing', 'global'),
+      ],
+    } satisfies WorkspaceLayout
+    const migrated = {
+      ...retired,
+      children: [
+        area('project-quote', 'global', 'manufacturing', true),
+        area('start-quote', 'global', 'manufacturing'),
+        area('manufacturing', 'global'),
+      ],
+    }
+    const available = [{ id: 'manufacturing', scope: 'global' }] as const
+    const storage = memory(
+      JSON.stringify({
+        version: 4,
+        workspace: workspace.id,
+        defaultVersion: workspace.defaultVersion,
+        root: retired,
+        statusBar: { start: [], end: [], hidden: [] },
+        manualCollapses: ['project-quote'],
+      })
+    )
+    const saved = storage.getItem()
+    const restored = createArrangement(workspace, undefined, storage, available)
+    expect(restored.get()).toEqual(migrated)
+    expect(restored.manuallyCollapsed('project-quote')).toBe(true)
+    expect(storage.getItem()).toBe(saved)
+    restored.revealPlacement('project-quote')
+    expect(restored.problem.value).toBeUndefined()
+    expect(storage.getItem()).not.toBe(saved)
+    expect(
+      createArrangement(workspace, undefined, storage, available).get()
+    ).toEqual(restored.get())
+
+    const personal = { ...workspace, id: 'user.file.tools', layout: retired }
+    const tab = createArrangement(personal)
+    expect(tab.get()).toEqual(migrated)
+    tab.set(area('other', 'global', 'manufacturing'))
+    tab.reset(personal)
+    expect(tab.get()).toEqual(migrated)
+    expect(personal.layout.children.map((item) => item.areaId)).toEqual([
+      'factory.make',
+      'home.manufacture',
+      'manufacturing',
+    ])
+  })
+
   it('preserves split ratios and open panes from a legacy layout in a new Tab', () => {
     fc.assert(
       fc.property(

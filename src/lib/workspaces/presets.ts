@@ -151,15 +151,12 @@ export const modeling = {
 } satisfies Layout
 
 export function designToolAreas(hasProject: boolean) {
-  return hasProject
-    ? [
-        area('analysis', 'project', 'analysis', true),
-        area('factory.make', 'project', 'factory.make', true),
-      ]
-    : [
-        area('analysis', 'global', 'home.analysis', true),
-        area('factory.make', 'global', 'home.manufacture', true),
-      ]
+  return [
+    hasProject
+      ? area('analysis', 'project', 'analysis', true)
+      : area('analysis', 'global', 'home.analysis', true),
+    area('manufacturing', 'global', 'manufacturing', true),
+  ]
 }
 
 export function designTools(hasProject = true): Layout {

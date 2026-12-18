@@ -295,6 +295,10 @@ function addLibraries(root: Layout): Layout {
   }
 }
 
+function retiredManufacturingArea(areaId: string) {
+  return areaId === 'factory.make' || areaId === 'home.manufacture'
+}
+
 // Recognize the original sidebar even when the Analysis shortcut assigned
 // placement IDs or the legacy editor nested it under a single right toolbar.
 function upgradeDesignTools(root: Layout, version: number): Layout {
@@ -302,7 +306,11 @@ function upgradeDesignTools(root: Layout, version: number): Layout {
   const addAnalysis =
     version < 3 && !items.some((item) => item.areaId === 'analysis')
   const addMake =
-    version < 4 && !items.some((item) => item.areaId === 'factory.make')
+    version < 4 &&
+    !items.some(
+      (item) =>
+        item.areaId === 'manufacturing' || retiredManufacturingArea(item.areaId)
+    )
 
   function columns(node: Layout): Layout[] | undefined {
     if (node.kind === 'area') {
@@ -337,7 +345,7 @@ function upgradeDesignTools(root: Layout, version: number): Layout {
         {
           ...node,
           sizes: [44, 14],
-          children: [analysis, presetArea('factory.make', 'project')],
+          children: [analysis, presetArea('manufacturing', 'global')],
         },
         make,
       ]
@@ -514,6 +522,20 @@ function mergeApiPanes(root: Layout): Layout {
   return visit(root) ?? root
 }
 
+function migratePanes(root: Layout): Layout {
+  const layout = mergeApiPanes(root)
+  const replacements = new Map<LayoutLeaf, LayoutLeaf>()
+  for (const item of leaves(layout)) {
+    if (retiredManufacturingArea(item.areaId))
+      replacements.set(item, {
+        ...item,
+        areaId: 'manufacturing',
+        scope: 'global',
+      })
+  }
+  return replaceLeaves(layout, replacements)
+}
+
 export type Arrangement = ReturnType<typeof createArrangement>
 export function createArrangement(
   workspace: Workspace,
@@ -626,7 +648,7 @@ export function createArrangement(
   } catch {
     writable = false
   }
-  layout = mergeApiPanes(layout)
+  layout = migratePanes(layout)
   let saved = layout
 
   const current = signal<Snapshot>({
@@ -907,7 +929,7 @@ export function createArrangement(
     },
     reset: (definition: Workspace) =>
       record({
-        root: mergeApiPanes(structuredClone(definition.layout)),
+        root: migratePanes(structuredClone(definition.layout)),
         statusBar: definition.statusBar ?? emptyStatus,
       }),
   }

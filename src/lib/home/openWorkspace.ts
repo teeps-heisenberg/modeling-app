@@ -16,6 +16,7 @@ import {
   workspaceTabsService,
 } from '@src/lib/workspaces/registry/contract'
 import { openHomeTab } from '@src/lib/workspaces/tabTransition'
+import { factoryJobActionsService } from '@src/lib/home/registry/contract'
 import { routerService } from '@src/registry/contracts/router'
 
 type Target =
@@ -39,8 +40,14 @@ export function useOpenWorkspace(section: Section) {
       toast.error(`The ${section} workspace isn't available yet.`)
       return
     }
+    const tabs = registry.optional(workspaceTabsService)
+    if (
+      params.action === 'new-job' &&
+      registry.optional(factoryJobActionsService)?.start(tabs?.selection.peek())
+    )
+      return
     void openHomeTab(
-      registry.optional(workspaceTabsService),
+      tabs,
       registry.required(routerService).navigate,
       workspace,
       area,

@@ -4,7 +4,6 @@ import type { FactoryOptions } from '@src/lib/manufacturing/api'
 export function Specifications({
   catalog,
   input,
-  optional = false,
 }: {
   catalog: FactoryOptions
   input: (
@@ -15,15 +14,14 @@ export function Specifications({
     value: string
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void
   }
-  optional?: boolean
 }) {
   return (
     <>
       <label>
         Material
-        <select required={!optional} {...input('material')}>
-          <option disabled={!optional} value="">
-            {optional ? 'Choose…' : 'Select material'}
+        <select required {...input('material')}>
+          <option disabled value="">
+            Select material
           </option>
           {catalog.materials.map((name) => (
             <option key={name}>{name}</option>
@@ -32,9 +30,9 @@ export function Specifications({
       </label>
       <label>
         Finish
-        <select required={!optional} {...input('finish')}>
-          <option disabled={!optional} value="">
-            {optional ? 'Choose…' : 'Select finish'}
+        <select required {...input('finish')}>
+          <option disabled value="">
+            Select finish
           </option>
           {catalog.finishes.map((name) => (
             <option key={name}>{name}</option>

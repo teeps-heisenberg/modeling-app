@@ -1,4 +1,5 @@
 import { routerService } from '@src/registry/contracts/router'
+import { reportRejection } from '@src/lib/trap'
 import { stepExtension } from '@src/lib/manufacturing/part'
 import { projectSessionService } from '@src/lib/projectSession/next/contract'
 import { projectRouteFile } from '@src/lib/projectSession/next/routeEditor'
@@ -13,6 +14,7 @@ import {
   factoryJobsFacet,
   libraryProjectWorkspaceFacet,
   factoryJobsNoticeFacet,
+  factoryJobActionsService,
 } from '@src/lib/home/registry/contract'
 import type { Layout } from '@src/lib/workspaces/layout'
 import type { WorkspaceCandidate } from '@src/lib/workspaces/matching'
@@ -42,6 +44,21 @@ const account = factory({
     return {
       items: [
         provide(factoryService, state),
+        provide(factoryJobActionsService, {
+          start(tab) {
+            const value = state.peek()
+            if ('account' in value) {
+              const { draft, pending } = value.account
+              if (draft.peek().receipt && !pending.peek()) draft.value = {}
+            }
+            const target = tab?.options.find(({ id }) =>
+              isManufactureProject(id)
+            )
+            if (!tab || !target) return false
+            void Promise.resolve(tab.select(target.id)).catch(reportRejection)
+            return true
+          },
+        }),
         contribute(factoryJobsNoticeFacet, () => {
           const value = state.value
           if ('message' in value) return value.message
@@ -117,27 +134,6 @@ const areas: AreaContribution[] = [
     Component: lazy(async () => ({
       default: (await import('@src/lib/manufacturing/FactoryArea'))
         .ProjectFactoryArea,
-    })),
-  },
-  {
-    id: 'factory.make',
-    label: 'Manufacture',
-    scope: 'project',
-    icon: 'clipboardCheckmark',
-    Component: lazy(async () => ({
-      default: (await import('@src/lib/manufacturing/FactoryArea'))
-        .ProjectMakePartArea,
-    })),
-  },
-  {
-    id: 'home.manufacture',
-    fallbackFor: 'factory.make',
-    scope: 'global',
-    label: 'Manufacture',
-    icon: 'clipboardCheckmark',
-    Component: lazy(async () => ({
-      default: (await import('@src/lib/manufacturing/FactoryArea'))
-        .GlobalMakePartArea,
     })),
   },
 ]

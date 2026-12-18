@@ -1,4 +1,5 @@
-import { contract, Facet } from 'plankton'
+import { contract, Facet, service } from 'plankton'
+import type { ActiveWorkspace } from '@src/lib/workspaces/tabs'
 
 export interface FactoryJob {
   id: string
@@ -19,6 +20,7 @@ export const {
   libraryProjectWorkspaceFacet,
   factoryJobsFacet,
   factoryJobsNoticeFacet,
+  factoryJobActionsService,
   personalPluginsFacet,
 } = contract({
   // A workspace can keep project opens in its own layout while browsing Libraries.
@@ -26,6 +28,10 @@ export const {
     string | undefined,
     string | undefined
   >('home.libraryProjectWorkspace', (items) => items.find(Boolean)),
+  // Return true when the active project can open the form in its own tab.
+  factoryJobActionsService: service<{ start(tab?: ActiveWorkspace): boolean }>(
+    'home.factoryJobActions'
+  ),
   factoryJobsNoticeFacet: new Facet<string | undefined, string | undefined>(
     'home.factoryJobsNotice',
     (items) => items.find(Boolean)

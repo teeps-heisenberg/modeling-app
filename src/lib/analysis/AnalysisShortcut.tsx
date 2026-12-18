@@ -18,9 +18,9 @@ export function showAnalysis(root: Layout): Layout {
   const existing = items.find((item) => item.areaId === 'analysis')
   const visible = revealArea(revealArea(root, 'ttc'), 'analysis')
   if (existing && chat) return visible
-  const make = items.find((item) => item.areaId === 'factory.make')
+  const manufacturing = items.find((item) => item.areaId === 'manufacturing')
   const pane = area(crypto.randomUUID(), 'project', 'analysis')
-  if (chat && !make)
+  if (chat && !manufacturing)
     return updateLayout(visible, chat.id, (node) => ({
       kind: 'split',
       id: crypto.randomUUID(),
@@ -30,8 +30,8 @@ export function showAnalysis(root: Layout): Layout {
     }))
 
   const layout =
-    make && !existing
-      ? updateLayout(visible, make.id, (node) => ({
+    manufacturing && !existing
+      ? updateLayout(visible, manufacturing.id, (node) => ({
           kind: 'split',
           id: crypto.randomUUID(),
           direction: 'vertical',
@@ -46,9 +46,11 @@ export function showAnalysis(root: Layout): Layout {
     kind: 'split',
     id: crypto.randomUUID(),
     direction: 'horizontal',
-    sizes: existing || make ? [76, 24] : [55, 21, 24],
+    sizes: existing || manufacturing ? [76, 24] : [55, 21, 24],
     children:
-      existing || make ? [layout, conversation] : [layout, pane, conversation],
+      existing || manufacturing
+        ? [layout, conversation]
+        : [layout, pane, conversation],
   }
 }
 

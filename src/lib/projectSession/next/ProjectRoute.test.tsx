@@ -1710,7 +1710,13 @@ describe('project screen', () => {
       if (previous === null) window.localStorage.removeItem(key)
       else window.localStorage.setItem(key, previous)
     })
-    await services.replace(menuEntries, [workspaces, analysis, manufacture])
+    await installHomeWorkspaces()
+    await services.replace(menuEntries, [
+      workspaces,
+      designAreas,
+      analysis,
+      manufacture,
+    ])
     const router = createMemoryRouter([{ path: '/home', element: <Home /> }], {
       initialEntries: ['/home?workspace=design'],
     })
@@ -1736,20 +1742,80 @@ describe('project screen', () => {
     ]) {
       expect(screen.getByRole('region', { name })).toBeVisible()
     }
-    for (const name of ['Analysis', 'Manufacture']) {
+    for (const name of ['Analysis', 'Manufacturing']) {
       expect(
         screen.getByRole('button', { name: 'Expand ' + name })
       ).toHaveAttribute('aria-expanded', 'false')
     }
     fireEvent.click(screen.getByRole('button', { name: 'Expand Analysis' }))
     expect(await screen.findByText('What do you want to test?')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Manufacture' }))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Expand Manufacturing' })
+    )
     expect(screen.queryByText(/is unavailable/)).toBeNull()
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Manufacture your design' })
+      await screen.findByRole('button', { name: 'Submit a New Job' })
     )
-    expect(router.state.location.search).toBe('?workspace=manufacture')
+    expect(router.state.location.search).toBe(
+      '?workspace=manufacture&action=new-job'
+    )
     router.dispose()
+  })
+  it('opens Manufacture in the active KCL tab from Design without quick specs', async ({
+    onTestFinished,
+  }) => {
+    await installHomeWorkspaces()
+    await services.replace(menuEntries, [
+      workspaces,
+      designAreas,
+      analysis,
+      manufacture,
+    ])
+    const session = openProject('Bracket', [
+      { name: 'main.kcl', path: '/projects/Bracket/main.kcl', children: null },
+    ])
+    const path = '/local/%2Fprojects%2FBracket?file=main.kcl&workspace='
+    const router = createMemoryRouter(
+      [
+        {
+          path: '/local/:path',
+          element: (
+            <>
+              <RouterServiceSync router={services.required(routerService)} />
+              <ProjectView inputs={inputs()} session={session} />
+            </>
+          ),
+        },
+        { path: '/home', element: <Home /> },
+      ],
+      { initialEntries: [path + 'modeling'] }
+    )
+    onTestFinished(() => router.dispose())
+    render(<RouterProvider router={router} />)
+    const shortcut = 'Open Manufacture workspace'
+    const header = within(await screen.findByTestId('app-header-end'))
+    expect(await header.findByRole('button', { name: shortcut })).toBeVisible()
+    const tabs = services.required(workspaceTabsService)
+    const tab = tabs.activeId.peek()
+    expect(tab).toBeTruthy()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Expand Manufacturing' })
+    )
+    const start = await screen.findByRole('button', {
+      name: 'Submit a New Job',
+    })
+    expect(screen.queryByLabelText('Material')).toBeNull()
+    fireEvent.click(start)
+    await waitFor(() =>
+      expect(
+        router.state.location.pathname + router.state.location.search
+      ).toBe(path + 'manufacture-kcl')
+    )
+    expect(tabs.activeId.peek()).toBe(tab)
+    expect(screen.queryByRole('button', { name: shortcut })).toBeNull()
+    expect(
+      await screen.findByRole('region', { name: 'New Manufacturing Job' })
+    ).toBeVisible()
   })
   it('switches a single global tab between Home and Interface and restores Home on Back', async () => {
     await installHomeWorkspaces()

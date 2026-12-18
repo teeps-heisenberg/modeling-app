@@ -3,7 +3,7 @@ import { createProjectSessionService } from '@src/lib/projectSession/next/sessio
 import { expect, it, vi } from 'vitest'
 import type { OpenProjectSession } from '@src/lib/projectSession/next/contract'
 import analysis from '@src/lib/analysis/registry'
-import manufacturing from '@src/lib/manufacturing/registry'
+import designAreas from '@src/lib/designAreas/registry'
 import projectExplorer from '@src/lib/projectExplorer/registry'
 import apiAccount from '@src/lib/apiAccount/registry'
 import workspaces, { presets } from '@src/lib/workspaces/registry'
@@ -126,16 +126,13 @@ it('stacks Project Files below Libraries throughout Design and keeps the modelin
     expect(tools).toMatchObject({
       kind: 'split',
       direction: 'vertical',
-      children:
+      sizes: [44, 14],
+      children: [
         tab.scope === 'global'
-          ? [
-              area('analysis', 'global', 'home.analysis', true),
-              area('factory.make', 'global', 'home.manufacture', true),
-            ]
-          : [
-              area('analysis', 'project', 'analysis', true),
-              area('factory.make', 'project', 'factory.make', true),
-            ],
+          ? area('analysis', 'global', 'home.analysis', true)
+          : area('analysis', 'project', 'analysis', true),
+        area('manufacturing', 'global', 'manufacturing', true),
+      ],
     })
     expect(leaves(chat)).toEqual(
       tab.scope === 'global'
@@ -167,7 +164,7 @@ it('resets each Design arrangement without replacing custom panes on load', () =
     tab.reset(workspace)
     expect(open().get()).toEqual(workspace.layout)
     const tools = leaves(tab.get()).filter(
-      (item) => item.id === 'analysis' || item.id === 'factory.make'
+      (item) => item.id === 'analysis' || item.id === 'manufacturing'
     )
     expect(tools.map((item) => item.collapsed)).toEqual([true, true])
     const ids = leaves(tab.get()).map((item) => item.areaId)
@@ -224,7 +221,7 @@ it('adds Libraries once to saved Modeling layouts and respects subsequent edits'
     'kcl.debug',
     'kcl.modeling',
     'analysis',
-    'factory.make',
+    'manufacturing',
     'zookeeper.recent',
     'ttc',
   ])
@@ -296,7 +293,7 @@ it('upgrades a saved Design sidebar once and preserves custom sizes and later re
   const sidebar = open(tools, 3)
   expect(leaves(sidebar).map((item) => item.areaId)).toEqual([
     'analysis',
-    'factory.make',
+    'manufacturing',
     'ttc',
   ])
   expect(open(sidebar, 3)).toEqual(sidebar)
@@ -329,7 +326,11 @@ it('moves the saved default Files placement once, preserving custom placements a
     sizes: [47, 10, 43],
     children: [analysis, make, chat],
   } as const
-  const stack = { ...sidebar, sizes: [47, 10], children: [analysis, make] }
+  const stack = {
+    ...sidebar,
+    sizes: [47, 10],
+    children: [analysis, area(make.id, 'global', 'manufacturing', true)],
+  }
   const old = {
     ...workspace.layout,
     sizes: [21, 19, 36, 24],
@@ -444,7 +445,13 @@ it('moves the saved default Files placement once, preserving custom placements a
     ...workspace.layout,
     children: [...v8.children.slice(0, -1), stack, chat],
   })
-  expect(open(stacked, workspace.defaultVersion)).toEqual(stacked)
+  expect(open(stacked, workspace.defaultVersion)).toEqual({
+    ...stacked,
+    children: [
+      ...stacked.children.slice(0, -1),
+      { ...sidebar, children: [...stack.children, chat] },
+    ],
+  })
   const custom = {
     ...old,
     children: [old.children[0], scene, oldToolbar, old.children[3]],
@@ -697,13 +704,13 @@ function connect(registry: Registry, opening: OpenProjectSession) {
   }
 }
 
-it('lets Zookeeper open installed project tools from a Home preview without replacing the dashboard', async ({
+it('lets Zookeeper open installed tools from a Home preview without replacing the dashboard', async ({
   onTestFinished,
 }) => {
   const registry = new Registry()
   onTestFinished(() => registry.dispose())
   const { tabs, features, opening, projects } = await setup(registry)
-  await registry.replace(features, [analysis, manufacturing])
+  await registry.replace(features, [analysis, designAreas])
   tabs.visitProject(
     {
       scope: 'file',
@@ -717,21 +724,23 @@ it('lets Zookeeper open installed project tools from a Home preview without repl
   tabs.library.active.value = preview
   tabs.library.management.value = { options: [homePreview], select: vi.fn() }
   const request = connect(registry, opening)
-  const tools = ['analysis', 'factory.make']
-  for (const id of tools) {
+  const tools = [
+    { areaId: 'analysis', scope: 'project' },
+    { areaId: 'manufacturing', scope: 'global' },
+  ]
+  for (const tool of tools) {
     const { result } = await request()
-    expect(result.areas).toContainEqual(
-      expect.objectContaining({ areaId: id, scope: 'project' })
-    )
+    expect(result.areas).toContainEqual(expect.objectContaining(tool))
     expect(
-      (await request('open', { token: result.token, area_id: id })).result
-    ).toMatchObject({ area_id: id })
+      (await request('open', { token: result.token, area_id: tool.areaId }))
+        .result
+    ).toMatchObject({ area_id: tool.areaId })
   }
   const placed = leaves(preview.get())
   expect(placed).toEqual(expect.arrayContaining(leaves(homePreview.layout)))
   await registry.replace(features, [projectExplorer])
   const { result } = await request()
-  for (const areaId of tools) {
+  for (const { areaId } of tools) {
     expect(placed).toContainEqual(
       expect.objectContaining({ areaId, collapsed: false })
     )

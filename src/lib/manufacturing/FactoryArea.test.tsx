@@ -135,8 +135,6 @@ it('installs removable Manufacture workspaces for Home and KCL without taking ov
       'factory.history',
       'factory.jobs',
       'factory.part',
-      'factory.make',
-      'home.manufacture',
     ])
     const home = resolveWorkspace(definitions.value, {
       tab: { scope: 'global' },
@@ -462,7 +460,6 @@ async function projectQuote(projects?: ProjectSessionService) {
     provide(routerService, createRouterRegistryService()),
   ])
   const options = { materials: ['Aluminum'], finishes: ['Anodized'] }
-  vi.spyOn(account, 'options').mockResolvedValue(options)
   vi.spyOn(account, 'catalog').mockResolvedValue({ ...options, addresses: [] })
   return account
 }
@@ -741,7 +738,7 @@ it('resets an aborted read when switching files in the same project and allows r
   expect(request).toHaveBeenCalledTimes(2)
 })
 
-it('keeps a Design handoff tied to its source project when filenames match', async () => {
+it('keeps a pending part tied to its source project when filenames match', async () => {
   const projects = createProjectSessionService({
     readFile: vi.fn(),
     writeFile: vi.fn(),

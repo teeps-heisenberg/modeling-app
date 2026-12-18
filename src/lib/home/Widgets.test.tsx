@@ -17,7 +17,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { homeComposerArea } from '@src/lib/zookeeper/registry/area'
 import home from '@src/lib/home/registry'
 import analysis from '@src/lib/analysis/registry'
+import designAreas from '@src/lib/designAreas/registry'
+import { testFileOperations } from '@src/lib/fileSystem/testScheduler'
+import { createTestSettings } from '@src/lib/kcl/testFixtures'
 import manufacture from '@src/lib/manufacturing/registry'
+import { projectLibrariesSettingsContribution } from '@src/lib/projectLibraries/settings/setting'
+import { createProjectOperations } from '@src/lib/projectSession/projectOperations'
 import {
   factoryJobsFacet,
   personalPluginsFacet,
@@ -35,7 +40,13 @@ import {
   homeProjectEntriesFacet,
   type HomeProjectEntryContribution,
 } from '@src/registry/contracts/homeProjects'
+import { projectOperationsService } from '@src/registry/contracts/fileOperations'
 import { routerService } from '@src/registry/contracts/router'
+import {
+  settingsFacet,
+  settingsService,
+} from '@src/registry/contracts/settings'
+import { createSettings } from '@src/lib/settings/initialSettings'
 import homeProjects from '@src/registry/extensions/homeProjects'
 import { createRouterRegistryService } from '@src/registry/extensions/router'
 import { RouterServiceSync } from '@src/registry/extensions/router/RouterServiceSync'
@@ -88,14 +99,26 @@ function destination(id: string) {
 async function setup() {
   const routes = createRouterRegistryService()
   const providers = slot([])
+  const settings = createTestSettings()
   await registry.configure([
     workspaces,
     home,
     homeProjects,
+    designAreas,
     contribute(workspaceAreasFacet, () => homeComposerArea),
     providers,
     provide(routerService, routes),
+    contribute(settingsFacet, () => projectLibrariesSettingsContribution),
+    provide(settingsService, settings),
+    provide(
+      projectOperationsService,
+      createProjectOperations({
+        operations: testFileOperations,
+        wasm: () => new Promise(() => {}),
+      })
+    ),
   ])
+  settings.current.value = createSettings(registry.get(settingsFacet))
   const router = createMemoryRouter(
     [
       {
@@ -184,13 +207,11 @@ it('places all four widgets under a single Welcome Area header', async () => {
   const user = userEvent.setup()
   await user.click(welcome.getByRole('button', { name: 'Show area types' }))
   expect(screen.getByRole('option', { name: 'Welcome Area' })).toBeVisible()
-  // The Manufacture shortcut can be placed independently of the Welcome widgets.
-  expect(screen.getByRole('option', { name: 'Manufacture' })).toBeVisible()
   expect(
-    screen.queryByRole('option', {
-      name: /^(Design|Extend|Interface)$/,
-    })
-  ).toBeNull()
+    screen.getByRole('option', { name: /^Manufactur(e|ing)$/ })
+  ).toHaveTextContent(/^Manufacturing$/)
+  expect(screen.getByRole('option', { name: 'Interface' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: /^(Design|Extend)$/ })).toBeNull()
   await user.keyboard('{Escape}')
   click('Collapse Welcome Area')
   expect(screen.queryByRole('button', { name: 'New Design' })).toBeNull()
@@ -201,7 +222,7 @@ it('places all four widgets under a single Welcome Area header', async () => {
   ).toBeVisible()
 })
 
-it('withdraws and restores the Homebase choices and Design starters with their plugins', async () => {
+it('keeps the Manufacturing Area available independently of the Manufacture card and Analysis plugin', async () => {
   const { router, providers } = await setup()
   const user = userEvent.setup()
   async function checkChoices(hasAnalysis: boolean, hasManufacture: boolean) {
@@ -213,9 +234,9 @@ it('withdraws and restores the Homebase choices and Design starters with their p
     expect(!!screen.queryByRole('option', { name: 'Analysis' })).toBe(
       hasAnalysis
     )
-    expect(!!screen.queryByRole('option', { name: 'Manufacture' })).toBe(
-      hasManufacture
-    )
+    expect(
+      screen.getByRole('option', { name: /^Manufactur(e|ing)$/ })
+    ).toHaveTextContent(/^Manufacturing$/)
     await user.keyboard('{Escape}')
   }
   await checkChoices(false, false)
@@ -227,15 +248,22 @@ it('withdraws and restores the Homebase choices and Design starters with their p
   await checkChoices(true, true)
   await act(() => router.navigate('/home?workspace=design'))
   click('Expand Analysis')
-  click('Expand Manufacture')
+  click('Expand Manufacturing')
   await screen.findByText('What do you want to test?')
   await act(() => registry.replace(providers, []))
   expect(screen.queryByRole('region', { name: 'Analysis' })).toBeNull()
-  expect(screen.queryByRole('region', { name: 'Manufacture' })).toBeNull()
+  expect(
+    screen.getByRole('heading', { name: 'Want to manufacture a part?' })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Submit a New Job' })
+  ).toHaveAttribute('aria-disabled', 'true')
   expect(screen.queryByText(/is unavailable/)).toBeNull()
   await act(() => registry.replace(providers, [analysis, manufacture]))
   expect(await screen.findByText('What do you want to test?')).toBeVisible()
-  expect(screen.getByRole('region', { name: 'Manufacture' })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Submit a New Job' })
+  ).not.toHaveAttribute('aria-disabled', 'true')
 })
 
 it('offers a starting action in all four widgets and keeps Homebase open in its own Tab', async () => {
@@ -332,19 +360,13 @@ it('opens the same Factory job from Design without starting a new quote', async 
     ])
   )
   await act(() => router.navigate('/home?workspace=design'))
-  click('Expand Manufacture')
-  const pane = within(
-    await screen.findByRole('region', { name: 'Manufacture' })
-  )
-  const job = await pane.findByRole('button', { name: /Mount.*Awaiting quote/ })
-  expect(
-    pane.queryByRole('button', { name: 'Open Manufacture workspace' })
-  ).toBeNull()
-  expect(pane.getByRole('button', { name: 'Recent Jobs' })).toBeVisible()
-  expect(
-    pane.getByRole('button', { name: 'Start a Zoo Manufacturing job' })
-  ).toBeVisible()
+  click('Expand Manufacturing')
+  const job = await screen.findByRole('button', { name: /Factory job.*Mount/ })
+  const row = job.closest('li')
+  if (!row) throw new Error('Missing job row')
+  expect(within(row).getByText('Awaiting quote')).toBeVisible()
   fireEvent.click(job)
+  fireEvent.click(within(row).getByRole('button', { name: 'View Job Details' }))
   expect(router.state.location.search).toBe(
     '?workspace=manufacture&job=part+%26+1'
   )

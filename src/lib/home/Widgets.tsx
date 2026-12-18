@@ -94,29 +94,22 @@ function RecentWork({
   children,
   startLabel,
   start,
-  beforeActions,
-  startAction = (
-    <button type="button" className={styles.action} onClick={start}>
-      {startLabel}
-    </button>
-  ),
   browseLabel,
   browse,
 }: {
   children: ReactNode
   startLabel: string
   start: () => void
-  beforeActions?: ReactNode
-  startAction?: ReactNode
   browseLabel: string
   browse: () => void
 }) {
   return (
     <div className={styles.body}>
       {children && <div className={styles.list}>{children}</div>}
-      {beforeActions}
       <div className={styles.footer}>
-        {startAction}
+        <button type="button" className={styles.action} onClick={start}>
+          {startLabel}
+        </button>
         <button type="button" className={styles.action} onClick={browse}>
           {browseLabel}
         </button>
@@ -218,13 +211,7 @@ const tones = {
   complete: 'text-succeed-80 dark:text-succeed-30',
 }
 
-export function ManufactureWidget({
-  children,
-  startAction,
-}: {
-  children?: ReactNode
-  startAction?: ReactNode
-}) {
+function ManufactureWidget() {
   useSignals()
   const open = useOpenWorkspace('Manufacture')
   const { registry } = useApp()
@@ -232,10 +219,8 @@ export function ManufactureWidget({
   const notice = registry.observe(factoryJobsNoticeFacet).value
   return (
     <RecentWork
-      beforeActions={children}
       startLabel="Start a Zoo Manufacturing job"
       start={() => open({ action: 'new-job' })}
-      startAction={startAction}
       browseLabel="Recent Jobs"
       browse={() => open()}
     >
@@ -256,7 +241,7 @@ export function ManufactureWidget({
             </span>
           </button>
         ))
-      ) : children && !notice ? null : (
+      ) : (
         <p className="p-2 text-2">{notice ?? 'No recent jobs.'}</p>
       )}
     </RecentWork>

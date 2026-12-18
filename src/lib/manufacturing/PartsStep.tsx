@@ -175,10 +175,11 @@ export function PartsStep({
         : 'Zoo Cloud'
     : 'Local'
   const requested = request?.draft === draft ? request.entry : undefined
-  const selection = requested ?? candidate?.entry
+  const picking = error ? undefined : requested
+  const selection = picking ?? candidate?.entry
   const added = new Set(parts.map((item) => item.entry))
   const availableModels = entries.filter((entry) => !added.has(entry))
-  const part = edit?.part ?? (requested ? undefined : candidate)
+  const part = edit?.part ?? (picking ? undefined : candidate)
   const specs = edit?.specs ?? (part && partSpecs(part, draft.fields))
   const dirty =
     !!edit && hasEdits(edit.specs, partSpecs(edit.part, draft.fields))

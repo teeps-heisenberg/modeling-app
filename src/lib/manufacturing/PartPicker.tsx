@@ -20,6 +20,7 @@ import {
   StepUploadHelp,
 } from '@src/lib/manufacturing/Portal'
 import { savedPart } from '@src/lib/manufacturing/project'
+import { checkBodies } from '@src/lib/manufacturing/bodyCheck'
 import { factoryService } from '@src/lib/manufacturing/registry/contract'
 import type { FileEntry } from '@src/lib/project'
 import { projectFilePathParts } from '@src/lib/pathUtils'
@@ -116,8 +117,7 @@ export function usePartPicker({
   async function chooseProjectPart(requestedEntry?: string) {
     const entry = requestedEntry ?? selected
     if (!opening || !entry || !root || !project || readingPart.peek()) return
-    const entryPath = paths.get(entry)
-    if (!entryPath) {
+    if (!paths.has(entry)) {
       setStatus({
         scope,
         error: 'Choose a saved KCL model from this project.',
@@ -179,65 +179,79 @@ export function usePartPicker({
         error = 'Sign in to use a saved project.'
         return
       }
-      const draft = !revision && requestedEntry !== undefined
-      let result: Part | Error
-      if (id && account) {
-        result = await savedPart(
-          account.clientFor(signal),
-          account.orgId,
-          id,
-          root,
-          entry,
-          revision
-        )
-        if (draft && !isErr(result)) {
-          const { pdfs, transferToOrgId } = result.project
-          result.project = { root, id, pdfs, transferToOrgId }
-        }
-      } else if (draft) {
-        await assertProjectPathWithoutSymlinks(
-          app.fileOperations,
-          root,
-          entryPath
-        )
-        result = {
-          source: project.metadata.title,
-          entry,
-          files: [],
-          project: { root, pdfs },
-        }
-      } else {
-        result = await capturePart(
-          project.metadata.title,
-          entry,
-          async (name) => {
-            signal.throwIfAborted()
-            const absolute = paths.get(name)
-            if (!absolute) return
-            await assertProjectPathWithoutSymlinks(
-              app.fileOperations,
+      const part =
+        id && account
+          ? await savedPart(
+              account.clientFor(signal),
+              account.orgId,
+              id,
               root,
-              absolute
+              entry,
+              revision
             )
-            signal.throwIfAborted()
-            if (!stillOwnsSelection()) return
-            return new Blob([(await opening.files.readBytes(name)).slice()])
+          : await capturePart(
+              project.metadata.title,
+              entry,
+              async (name) => {
+                signal.throwIfAborted()
+                const absolute = paths.get(name)
+                if (!absolute) return
+                await assertProjectPathWithoutSymlinks(
+                  app.fileOperations,
+                  root,
+                  absolute
+                )
+                signal.throwIfAborted()
+                if (!stillOwnsSelection()) return
+                return new Blob([(await opening.files.readBytes(name)).slice()])
+              },
+              async (data) => readImports(await app.wasmPromise)(data),
+              { root, pdfs }
+            )
+      if (signal.aborted) return
+      const validChoice = () =>
+        stillOwnsSelection() &&
+        (opening.project.peek().contents.children ===
+          project.contents.children ||
+          (session && projectFiles(root, session.listFiles()).paths.has(entry)))
+      if (!validChoice()) {
+        error = changed
+        return
+      }
+      if (isErr(part)) {
+        error = part.message
+        return
+      }
+      if (revision || requestedEntry === undefined) {
+        select(part, root)
+        return
+      }
+      if (!account) {
+        error = 'Sign in to use a saved project.'
+        return
+      }
+      // Check only the selected model. Submission checks the latest save again.
+      const checked = await checkBodies(
+        app,
+        account.clientFor(signal),
+        [part],
+        signal
+      )
+      if (signal.aborted) return
+      if (!validChoice()) error = changed
+      else if (isErr(checked)) error = checked.message
+      else {
+        const { pdfs, transferToOrgId } = part.project
+        select(
+          {
+            source: part.source,
+            entry,
+            files: [],
+            project: { root, id, pdfs, transferToOrgId },
           },
-          async (data) => readImports(await app.wasmPromise)(data),
-          { root, pdfs }
+          root
         )
       }
-      if (signal.aborted) return
-      if (
-        !stillOwnsSelection() ||
-        (opening.project.peek().contents.children !==
-          project.contents.children &&
-          (!session ||
-            !projectFiles(root, session.listFiles()).paths.has(entry)))
-      )
-        error = changed
-      else if (isErr(result)) error = result.message
-      else select(result, root)
     } catch {
       error =
         'Could not read the part. Check your files and reopen the project.'

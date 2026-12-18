@@ -1071,6 +1071,63 @@ function mockCloudQuote(project: () => Response) {
   return { request, projectPath }
 }
 
+it('rejects a multi-solid model before showing specs and lets a corrected save be picked', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const account = await projectQuote(projects)
+  account.draft.value = {
+    parts: [cloudPart('pin.kcl')],
+    fields: partSpecFields('pin.kcl'),
+  }
+  const entry = 'bracket.kcl'
+  const files = ['pin.kcl', entry]
+  let revision = 'multi-solid-save'
+  const { request } = mockCloudQuote(() => assemblyResponse(files, revision))
+  const validation = Promise.withResolvers<Error>()
+  checkBodies.mockReturnValueOnce(validation.promise)
+  render(openAssembly(projects, { files })('pin.kcl'))
+
+  await chooseModel(entry)
+  await waitFor(() => expect(checkBodies).toHaveBeenCalledOnce())
+  expect(screen.queryByLabelText('Material')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
+  await act(async () => {
+    validation.resolve(
+      new Error(
+        entry + ' contains multiple solid bodies. Parts you hide still count.'
+      )
+    )
+  })
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    entry + ' contains multiple solid bodies.'
+  )
+  expect(screen.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
+    ''
+  )
+  expect(screen.queryByLabelText('Material')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
+  expect(account.draft.peek().candidate).toBeUndefined()
+  expect(await advanceToShipping()).toBeVisible()
+  clickButton('Back')
+
+  revision = 'corrected-save'
+  await chooseModel(entry)
+  expect(await screen.findByLabelText('Material')).toBeEnabled()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(account.draft.peek().candidate?.project.version).toBeUndefined()
+  expect(
+    checkBodies.mock.calls.map(([, , parts]) =>
+      parts.map(({ entry, project }) => [entry, project.version])
+    )
+  ).toEqual([[[entry, 'multi-solid-save']], [[entry, 'corrected-save']]])
+  expect(request.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(
+    false
+  )
+})
+
 it('uses the latest saved cloud version at confirmation for every selected model and PDF', async () => {
   const projects = createProjectSessionService({
     readFile: vi.fn(),
@@ -1104,6 +1161,14 @@ it('uses the latest saved cloud version at confirmation for every selected model
   clickButton('Add part')
   await screen.findByRole('button', { name: 'Edit bracket.kcl' })
   expect(request).toHaveBeenCalledTimes(2)
+  expect(
+    checkBodies.mock.calls.map(([, , parts]) =>
+      parts.map(({ entry, project }) => [entry, project.version])
+    )
+  ).toEqual([
+    [['pin.kcl', 'first-pick-save']],
+    [['bracket.kcl', 'second-pick-save']],
+  ])
   request.mockClear()
 
   await advanceToShipping()
@@ -1116,7 +1181,7 @@ it('uses the latest saved cloud version at confirmation for every selected model
   ).toBeNull()
   expect(screen.queryByText(/27 bytes/i)).toBeNull()
   expect(request).not.toHaveBeenCalled()
-  expect(checkBodies).not.toHaveBeenCalled()
+  expect(checkBodies).toHaveBeenCalledTimes(2)
 
   clickButton('Confirm and submit')
   expect(await screen.findByRole('alert')).toHaveTextContent(/finish saving/)
@@ -1128,7 +1193,7 @@ it('uses the latest saved cloud version at confirmation for every selected model
     expect(screen.getByRole('alert')).toHaveTextContent(drawing)
   )
   expect(request).toHaveBeenCalledTimes(1)
-  expect(checkBodies).not.toHaveBeenCalled()
+  expect(checkBodies).toHaveBeenCalledTimes(2)
   request.mockClear()
   revision = 'confirmation-save'
   clickButton('Confirm and submit')
@@ -1143,9 +1208,9 @@ it('uses the latest saved cloud version at confirmation for every selected model
     ['/user/addresses', 'POST'],
     ['/user/factory/jobs', 'POST'],
   ])
-  expect(checkBodies).toHaveBeenCalledTimes(1)
+  expect(checkBodies).toHaveBeenCalledTimes(3)
   expect(
-    checkBodies.mock.calls[0][2].map((part) => part.project.version)
+    checkBodies.mock.calls[2][2].map((part) => part.project.version)
   ).toEqual([revision, revision])
   const job = request.mock.calls[2]
   const payload = job[1]?.body

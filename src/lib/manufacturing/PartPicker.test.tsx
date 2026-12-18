@@ -21,6 +21,11 @@ import { projectSessionService } from '@src/lib/projectSession/next/contract'
 import { PartPicker, usePartPicker } from '@src/lib/manufacturing/PartPicker'
 import type * as PartModule from '@src/lib/manufacturing/part'
 import type { Part } from '@src/lib/manufacturing/part'
+import { checkBodies } from '@src/lib/manufacturing/bodyCheck'
+
+vi.mock('@src/lib/manufacturing/bodyCheck', () => ({
+  checkBodies: vi.fn(async () => new Map()),
+}))
 
 let registry: Registry
 const imports = vi.hoisted(() => vi.fn<(data: Blob) => Promise<string[]>>())
@@ -40,6 +45,7 @@ vi.mock('@src/lib/manufacturing/part', async (importOriginal) => ({
 }))
 beforeEach(() => {
   vi.stubEnv('VITE_ZOO_BASE_DOMAIN', 'manufacturing.example')
+  vi.mocked(checkBodies).mockReset()
   imports
     .mockReset()
     .mockImplementation(async (data) =>
@@ -243,7 +249,10 @@ it('lists only saved project KCL and can choose a model other than the active ed
   expect(select).not.toHaveBeenCalled()
   expect(result.current.error).toMatch(/Choose a saved KCL/)
   await act(() => result.current.chooseProjectPart('main.kcl'))
-  expect(imports).not.toHaveBeenCalled()
+  expect(checkBodies).toHaveBeenCalledOnce()
+  const [chosen] = vi.mocked(checkBodies).mock.calls[0][2]
+  expect(chosen.entry).toBe('main.kcl')
+  expect(chosen.files.map((f) => f.path)).toEqual(['main.kcl', 'insert.kcl'])
   expect(select).toHaveBeenCalledOnce()
   expect(select).toHaveBeenCalledWith(
     {
@@ -254,6 +263,28 @@ it('lists only saved project KCL and can choose a model other than the active ed
     },
     '/Bracket'
   )
+  account.dispose()
+})
+
+it('discards a late body check when the chosen tab changes', async () => {
+  const { account, opening, visit } = await openPickerProject()
+  const select = vi.fn()
+  const response =
+    Promise.withResolvers<Awaited<ReturnType<typeof checkBodies>>>()
+  vi.mocked(checkBodies).mockReturnValueOnce(response.promise)
+  const { result } = renderHook(() =>
+    usePartPicker({ binding: { opening, activePath: 'flange.kcl' }, select })
+  )
+  await act(async () => {
+    const checking = result.current.chooseProjectPart('main.kcl')
+    await vi.waitFor(() => expect(checkBodies).toHaveBeenCalledOnce())
+    expect(account.readingPart.peek()).toBeDefined()
+    visit('insert.kcl')
+    response.resolve(new Map())
+    await checking
+  })
+  expect(select).not.toHaveBeenCalled()
+  expect(account.readingPart.peek()).toBeUndefined()
   account.dispose()
 })
 

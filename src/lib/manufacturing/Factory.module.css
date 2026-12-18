@@ -227,9 +227,6 @@
 .area .primary {
   @apply border-primary bg-primary text-white dark:text-chalkboard-100 hover:bg-primary/90;
 }
-.empty {
-  @apply flex h-full w-full flex-col items-center justify-center gap-3 overflow-auto p-4 text-center text-sm text-2;
-}
 .area :is(button, a, select, input, textarea):focus-visible {
   @apply outline outline-2 outline-primary;
   outline-offset: -2px;
@@ -237,14 +234,8 @@
 .history {
   @apply mx-auto flex min-h-full w-full max-w-2xl flex-col gap-2 p-3;
 }
-.history .empty {
-  @apply flex-1 gap-2 py-2;
-}
 .history .secondary:is(a) {
   @apply shrink-0 border-0 bg-transparent p-0 text-xs text-primary hover:underline;
-}
-.job {
-  @apply m-0 flex w-full flex-col gap-1 rounded-md border-0 bg-2 px-3 py-2 text-left text-sm text-default hover:bg-3/60;
 }
 .project {
   @apply flex min-w-0 flex-col gap-1 rounded-md bg-2 px-3 pb-3 pt-1 text-sm;

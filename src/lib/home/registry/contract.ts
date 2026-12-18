@@ -1,4 +1,5 @@
 import { contract, Facet, service } from 'plankton'
+import type { ComponentType } from 'react'
 
 export interface FactoryJob {
   id: string
@@ -29,6 +30,7 @@ export const {
   >('home.libraryProjectWorkspace', (items) => items.find(Boolean)),
   // Confirm replacement before navigating in either a project or Home.
   factoryJobActionsService: service<{
+    Jobs: ComponentType
     start(openHome: () => Promise<void>): Promise<void>
   }>('home.factoryJobActions'),
   factoryJobsNoticeFacet: new Facet<string | undefined, string | undefined>(

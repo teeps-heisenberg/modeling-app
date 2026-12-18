@@ -32,7 +32,7 @@ import {
 import { submittedModels } from '@src/lib/manufacturing/api'
 import { Portal } from '@src/lib/manufacturing/Portal'
 import { factoryService } from '@src/lib/manufacturing/registry/contract'
-import { AreaMenu } from '@src/lib/workspaces/AreaMenu'
+import { Manufacturing } from '@src/lib/designAreas/DesignAreas'
 import { routerService } from '@src/registry/contracts/router'
 import styles from './Factory.module.css'
 
@@ -414,9 +414,11 @@ function JobDetail({
 function History({
   account,
   initial,
+  inWorkspace,
 }: {
   account: FactoryAccount
   initial?: string
+  inWorkspace: boolean
 }) {
   useSignals()
   const [selected, select] = useState(initial)
@@ -431,108 +433,87 @@ function History({
     return () => document.removeEventListener('visibilitychange', refresh)
   }, [account])
 
-  return (
-    <div key={selected} className={styles.area}>
-      <div className={styles.history}>
-        {selected ? (
+  if (selected)
+    return (
+      <div className={styles.area}>
+        <div className={styles.history}>
           <JobDetail
             id={selected}
             account={account}
             back={() => select(undefined)}
           />
-        ) : (
-          <>
-            <AreaMenu>
-              <button
-                type="button"
-                className="m-0 rounded border-0 bg-transparent p-1 text-2 hover:bg-3 disabled:opacity-50"
-                title="Refresh jobs"
-                aria-label="Refresh jobs"
-                disabled={loading}
-                onClick={() => void account.refresh()}
-              >
-                <CustomIcon name="refresh" className="h-4 w-4" aria-hidden />
-              </button>
-            </AreaMenu>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-2">
-              <span className="truncate" title={account.owner}>
-                {account.owner}
-              </span>
-              <Portal />
-            </div>
+        </div>
+      </div>
+    )
+
+  return (
+    <Manufacturing
+      history={{
+        jobs,
+        viewJob: inWorkspace ? select : undefined,
+        project: (job) => <CloudProject job={job} />,
+        refresh: (
+          <ActionButton
+            Element="button"
+            type="button"
+            variant="ghost"
+            iconOnly
+            size="sm"
+            title="Refresh jobs"
+            aria-label="Refresh jobs"
+            disabled={loading}
+            onClick={() => void account.refresh()}
+          >
+            <CustomIcon name="refresh" aria-hidden />
+          </ActionButton>
+        ),
+        footer: (
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-2">
+            <span className="truncate" title={account.owner}>
+              {account.owner}
+            </span>
             {account.failed.value && (
-              <div role="alert">Could not load jobs. Try refreshing.</div>
+              <span role="alert">Could not load jobs. Try refreshing.</span>
             )}
-            {jobs.map((job) => (
-              <div key={job.id} className="min-w-0 rounded-md bg-2">
-                <button
-                  type="button"
-                  className={styles.job}
-                  onClick={() => select(job.id)}
-                >
-                  <JobSummary job={job} />
-                  {job.updatedAt && (
-                    <span className="text-xs text-2">
-                      Updated <JobDate value={job.updatedAt} />
-                    </span>
-                  )}
-                </button>
-                <CloudProject job={job} />
-              </div>
-            ))}
             {loading ? (
-              <span role="status" className="text-2">
-                Loading jobs…
-              </span>
+              <span role="status">Loading jobs…</span>
             ) : next ? (
-              <button
+              <ActionButton
+                Element="button"
                 type="button"
-                className={styles.secondary}
+                variant="secondary"
+                size="sm"
                 onClick={() => void account.refresh(next)}
               >
                 Load more
-              </button>
-            ) : (
-              !jobs.length &&
-              !account.failed.value && (
-                <div className={styles.empty}>
-                  <CustomIcon
-                    name="clipboardCheckmark"
-                    className="h-7 w-7"
-                    aria-hidden
-                  />
-                  <strong className="font-medium text-default">
-                    No jobs yet
-                  </strong>
-                  <span>
-                    Submitted jobs and quote updates will appear here.
-                  </span>
-                </div>
-              )
-            )}
-          </>
-        )}
-      </div>
-    </div>
+              </ActionButton>
+            ) : null}
+            <Portal variant="ghost" />
+          </div>
+        ),
+      }}
+    />
   )
 }
 
-export function RecentJobs() {
+export default function ManufacturingJobs() {
   useSignals()
   const { registry } = useApp()
   const state = registry.required(factoryService).value
-  const location = registry.required(routerService).location.value
-  const job = new URLSearchParams(location.search).get('job')
+  const params = new URLSearchParams(
+    registry.optional(routerService)?.location.value.search
+  )
+  const inWorkspace = params.get('workspace') === 'manufacture'
+  const job = inWorkspace && params.get('job')
   const initial = job && validate(job) ? job : undefined
   return 'account' in state ? (
     <History
       key={JSON.stringify([state.generation, initial])}
       account={state.account}
       initial={initial}
+      inWorkspace={inWorkspace}
     />
   ) : (
-    <div role="status" className={styles.empty}>
-      {state.message}
-    </div>
+    <Manufacturing />
   )
 }

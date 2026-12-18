@@ -101,6 +101,7 @@ const account = factory({
           },
         }),
         provide(factoryJobActionsService, {
+          Jobs: lazy(() => import('@src/lib/manufacturing/ManufacturingJobs')),
           async start(openHome) {
             const store = tabs.current.peek()
             const tab = store?.selection.peek()
@@ -186,15 +187,6 @@ const account = factory({
 })
 
 const areas: AreaContribution[] = [
-  {
-    id: 'factory.history',
-    scope: 'global',
-    label: 'Recent Jobs',
-    icon: 'clipboardCheckmark',
-    Component: lazy(async () => ({
-      default: (await import('@src/lib/manufacturing/RecentJobs')).RecentJobs,
-    })),
-  },
   {
     id: 'factory.jobs',
     fallbackFor: 'factory.part',

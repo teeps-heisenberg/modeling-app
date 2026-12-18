@@ -236,7 +236,7 @@ export function createFactoryAccount(
             return {
               kind: 'rejected',
               message:
-                'This job has changed. Cancel this revision and reopen the job in Recent Jobs to start from its latest version.',
+                'This job has changed. Cancel this revision and reopen the job in Manufacturing to start from its latest version.',
             }
         }
         const outcome = await submitJob(clientFor(signal), org, order, signal)

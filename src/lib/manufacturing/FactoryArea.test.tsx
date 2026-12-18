@@ -39,7 +39,10 @@ import {
   projectSessionService,
   type ProjectSessionService,
 } from '@src/lib/projectSession/next/contract'
-import { libraryProjectWorkspaceFacet } from '@src/lib/home/registry/contract'
+import {
+  factoryJobActionsService,
+  libraryProjectWorkspaceFacet,
+} from '@src/lib/home/registry/contract'
 import workspaces from '@src/lib/workspaces/registry'
 import { createTabActions } from '@src/lib/workspaces/tabActions'
 import {
@@ -51,7 +54,7 @@ import { projectLibraryTypesFacet } from '@src/registry/contracts/projectLibrari
 import { ManufacturingArea } from '@src/lib/designAreas/DesignAreas'
 import { workspaceGuide } from '@src/lib/assemblyInstructions/registry/workspaceGuide'
 import { area } from '@src/lib/workspaces/presets'
-import { RecentJobs } from '@src/lib/manufacturing/RecentJobs'
+import ManufacturingJobs from '@src/lib/manufacturing/ManufacturingJobs'
 import editors from '@src/lib/editors/registry'
 import {
   editorCapabilityFacet,
@@ -134,7 +137,6 @@ it('installs removable Manufacture workspaces for Home and KCL without taking ov
   for (let i = 0; i < 2; i++) {
     await registry.replace(extensions, manufacture)
     expect(areas.value.map((area) => area.id)).toEqual([
-      'factory.history',
       'factory.jobs',
       'factory.part',
     ])
@@ -338,7 +340,7 @@ it('upgrades the previous Manufacture layout once without resetting custom arran
     'kcl.modeling',
     'assembly-guide',
     'factory.part',
-    'factory.history',
+    'manufacturing',
   ])
   expect(
     leaves(restored).find((item) => item.areaId === 'files')?.collapsed
@@ -2231,6 +2233,15 @@ const job = {
   status: 'in_production',
 }
 
+function manufacturingList() {
+  const router = registry.required(routerService)
+  router.setLocation({
+    ...router.location.peek(),
+    search: '?workspace=manufacture',
+  })
+  return <ManufacturingJobs />
+}
+
 it('keeps an unfinished manufacturing submission until the user confirms replacing it', async () => {
   const account = await projectQuote()
   const unfinished = { parts: [cloudPart('another.kcl')] }
@@ -2272,7 +2283,7 @@ it('keeps an unfinished manufacturing submission until the user confirms replaci
   })
   render(
     <MemoryRouter>
-      <RecentJobs />
+      <ManufacturingJobs />
     </MemoryRouter>
   )
   const start = () =>
@@ -2318,7 +2329,7 @@ it.each([
   { entry: 'plate.kcl', base: 'incomplete' },
   { entry: 'plate.step', base: 'current' },
 ])(
-  'revises only the latest saved KCL job from Recent Jobs: $entry, $base',
+  'revises only the latest saved KCL job from Manufacturing: $entry, $base',
   async ({ entry, base }) => {
     const projects = createProjectSessionService({
       readFile: vi.fn(),
@@ -2389,12 +2400,9 @@ it.each([
     })
     vi.stubGlobal('fetch', request)
     await account.refresh()
-    const history = render(
-      <MemoryRouter>
-        <RecentJobs />
-      </MemoryRouter>
-    )
+    const history = render(<MemoryRouter>{manufacturingList()}</MemoryRouter>)
     fireEvent.click(screen.getByRole('button', { name: /Job c2965d7f/ }))
+    clickButton('View Job Details')
     await screen.findByText('model-2')
     const revise = screen.queryByRole('button', { name: 'Revise job' })
     if (entry === 'plate.step') {
@@ -2515,18 +2523,27 @@ it('pages through org jobs, keeps the list on refresh failure and loads only the
     .mockResolvedValueOnce(Response.json({ items: [] }))
   vi.stubGlobal('fetch', request)
   await account.refresh()
-  render(<RecentJobs />)
+  render(manufacturingList())
   const click = (name: string | RegExp) =>
     fireEvent.click(screen.getByRole('button', { name }))
   expect(screen.getByText('Workshop')).toBeVisible()
   expect(screen.getByText('In production')).toBeVisible()
   expect(request).toHaveBeenCalledTimes(1)
+  const search = screen.getByRole('searchbox', {
+    name: 'Search manufacturing jobs',
+  })
+  fireEvent.change(search, { target: { value: 'Archived' } })
+  expect(screen.getByText('No matching jobs')).toBeVisible()
   click('Load more')
   expect(await screen.findByText('Archived')).toBeVisible()
+  expect(screen.queryByText('Job c2965d7f')).toBeNull()
+  fireEvent.change(search, { target: { value: '' } })
   expect(screen.getAllByText('Job c2965d7f')).toHaveLength(1)
   expect(account.jobs.value.map((item) => item.id)).toEqual([jobId])
   expect(String(request.mock.calls[1][0])).toContain('page_token=next-token')
   click(/Job c2965d7f/)
+  expect(request).toHaveBeenCalledTimes(2)
+  click('View Job Details')
   expect(await screen.findByText('bracket.step')).toBeVisible()
   expect(screen.getByText('Aluminum')).toBeVisible()
   expect(screen.getByText('Quote expires')).toBeVisible()
@@ -2535,13 +2552,17 @@ it('pages through org jobs, keeps the list on refresh failure and loads only the
     '/org/factory/jobs/' + jobId
   )
   click('All jobs')
+  expect(
+    screen.getByRole('searchbox', { name: 'Search manufacturing jobs' })
+  ).toBeVisible()
+  expect(screen.getByText('Archived')).toBeVisible()
   click('Refresh jobs')
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Could not load jobs'
   )
   expect(screen.getByText('Job c2965d7f')).toBeVisible()
   click('Refresh jobs')
-  expect(await screen.findByText('No jobs yet')).toBeVisible()
+  expect(await screen.findByText('Want to manufacture a part?')).toBeVisible()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(
     request.mock.calls.every(
@@ -2562,20 +2583,17 @@ it('opens a personal job from Homebase even if it is not on the first page, and 
   await registry.configure([
     provide(factoryService, signal({ account, generation: 1 })),
     provide(routerService, router),
-    contribute(workspaceAreasFacet, () => ({
-      id: 'factory.history',
-      scope: 'global' as const,
-      label: 'Recent Jobs',
-      icon: 'clipboardCheckmark' as const,
-      Component: RecentJobs,
-    })),
+    provide(factoryJobActionsService, {
+      Jobs: ManufacturingJobs,
+      start: vi.fn(),
+    }),
   ])
   const request = vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(Response.json({ job }))
   vi.stubGlobal('fetch', request)
-  render(<ManufacturingArea welcome={null} libraries={null} />)
+  render(<ManufacturingArea />)
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
   expect(await screen.findByText('In production')).toBeVisible()
   expect(String(request.mock.calls[0][0])).toContain(
@@ -2655,13 +2673,18 @@ it('opens the linked Studio project in a new Manufacture tab without losing the 
     )
   vi.stubGlobal('fetch', request)
   await account.refresh()
-  const router = createMemoryRouter([{ path: '*', element: <RecentJobs /> }])
+  const router = createMemoryRouter([
+    { path: '*', element: manufacturingList() },
+  ])
   render(<RouterProvider router={router} />)
+  const expand = () =>
+    fireEvent.click(screen.getByRole('button', { name: /Job c2965d7f/ }))
+  expand()
   const open = () => screen.getByRole('link', { name: 'Open project' })
   expect(screen.getByText('Pocket Plate')).toBeVisible()
   expect(screen.getByText('Shared Projects · 2 parts')).toBeVisible()
   expect(screen.getByText('Latest v8')).toBeVisible()
-  expect(screen.queryByText(/Submitted/)).toBeNull()
+  expect(screen.queryByText(/^Submitted .+/)).toBeNull()
   expect(request).toHaveBeenCalledTimes(1)
   fireEvent.click(open())
   await vi.waitFor(() =>
@@ -2672,7 +2695,7 @@ it('opens the linked Studio project in a new Manufacture tab without losing the 
     })
   )
   expect(account.draft.peek()).toBe(draft)
-  fireEvent.click(screen.getByRole('button', { name: /Job c2965d7f/ }))
+  clickButton('View Job Details')
   expect(await screen.findByText('Submitted · 2 versions')).toBeVisible()
   expect(screen.getByText('savedA')).toBeVisible()
   expect(screen.getByText('savedB')).toBeVisible()
@@ -2681,6 +2704,7 @@ it('opens the linked Studio project in a new Manufacture tab without losing the 
     '/project/' + id + '?workspace=manufacture-project'
   )
   fireEvent.click(screen.getByRole('button', { name: 'All jobs' }))
+  expand()
   expect(screen.getByText('Submitted · 2 versions')).toBeVisible()
   listCloudProjects.mockResolvedValueOnce([{ ...project, revision: 'v9' }])
   await act(async () => {
@@ -2707,7 +2731,7 @@ it('opens the linked Studio project in a new Manufacture tab without losing the 
   await act(async () => {
     await account.refresh()
   })
-  expect(screen.queryByText(/Submitted/)).toBeNull()
+  expect(screen.queryByText(/^Submitted .+/)).toBeNull()
   expect(request).toHaveBeenCalledTimes(3)
   account.dispose()
 })

@@ -221,7 +221,7 @@ function ManufactureWidget() {
     <RecentWork
       startLabel="Start a Zoo Manufacturing job"
       start={() => open({ action: 'new-job' })}
-      browseLabel="Recent Jobs"
+      browseLabel="All Jobs"
       browse={() => open()}
     >
       {jobs.length ? (

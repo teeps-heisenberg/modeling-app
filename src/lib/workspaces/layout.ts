@@ -296,7 +296,11 @@ function addLibraries(root: Layout): Layout {
 }
 
 function retiredManufacturingArea(areaId: string) {
-  return areaId === 'factory.make' || areaId === 'home.manufacture'
+  return (
+    areaId === 'factory.make' ||
+    areaId === 'home.manufacture' ||
+    areaId === 'factory.history'
+  )
 }
 
 // Recognize the original sidebar even when the Analysis shortcut assigned

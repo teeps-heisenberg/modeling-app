@@ -283,7 +283,7 @@ it('offers a starting action in all four widgets and keeps Homebase open in its 
   expect(screen.getByText('No recent jobs.')).toBeVisible()
   for (const [name, search] of [
     ['All Projects', '?workspace=design'],
-    ['Recent Jobs', '?workspace=manufacture'],
+    ['All Jobs', '?workspace=manufacture'],
     ['Start a Zoo Manufacturing job', '?workspace=manufacture&action=new-job'],
     ['Create a Plugin', '?workspace=extend&action=new-plugin'],
     ['Explore APIs', '?workspace=api'],

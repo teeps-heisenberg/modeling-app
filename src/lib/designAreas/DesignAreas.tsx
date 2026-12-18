@@ -3,20 +3,16 @@ import { useApp } from '@src/lib/boot'
 import { useOpenWorkspace, destinationFor } from '@src/lib/home/openWorkspace'
 import { useInterfaceShortcuts } from '@src/lib/home/interfaceShortcuts'
 import {
+  factoryJobActionsService,
   factoryJobsFacet,
   factoryJobsNoticeFacet,
   type FactoryJob,
 } from '@src/lib/home/registry/contract'
-import {
-  type GlobalAreaProps,
-  workspaceAreasFacet,
-  workspaceDefinitionsFacet,
-} from '@src/lib/workspaces/registry/contract'
-import { routerService } from '@src/registry/contracts/router'
+import { workspaceDefinitionsFacet } from '@src/lib/workspaces/registry/contract'
 import { ListSearch } from '@src/lib/designAreas/ListSearch'
 import { useListSort } from '@src/lib/designAreas/ListSort'
 import { ActionButton } from '@src/components/ActionButton'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { CustomIcon, type CustomIconName } from '@src/components/CustomIcon'
 import { isDesktop } from '@src/lib/isDesktop'
 import { AreaMenu } from '@src/lib/workspaces/AreaMenu'
@@ -118,6 +114,7 @@ function JobDate({ label, value }: { label: string; value: number }) {
 
 function liveJob(job: FactoryJob) {
   return {
+    summary: job,
     id: job.id,
     name: job.title,
     submitted: Date.parse(job.createdAt ?? ''),
@@ -127,23 +124,23 @@ function liveJob(job: FactoryJob) {
   }
 }
 
-export function ManufacturingArea(props: GlobalAreaProps) {
+export function ManufacturingArea() {
   useSignals()
-  const { registry } = useApp()
-  const params = new URLSearchParams(
-    registry.optional(routerService)?.location.value.search
-  )
-  // Job links still need the detail reader when Recent Jobs is outside the preset.
-  if (params.get('workspace') === 'manufacture' && params.get('job')) {
-    const history = registry
-      .observe(workspaceAreasFacet)
-      .value.find((area) => area.id === 'factory.history')
-    if (history?.scope === 'global') return <history.Component {...props} />
-  }
-  return <Manufacturing />
+  const Jobs = useApp().registry.optional(factoryJobActionsService)?.Jobs
+  return Jobs ? <Jobs /> : <Manufacturing />
 }
 
-export function Manufacturing() {
+export function Manufacturing({
+  history,
+}: {
+  history?: {
+    jobs: readonly FactoryJob[]
+    refresh: ReactNode
+    footer: ReactNode
+    project: (job: FactoryJob) => ReactNode
+    viewJob?: (id: string) => void
+  }
+}) {
   useSignals()
   const { registry } = useApp()
   const open = useOpenWorkspace('Manufacture')
@@ -152,7 +149,7 @@ export function Manufacturing() {
     registry.observe(workspaceDefinitionsFacet).value
   )
   const notice = registry.observe(factoryJobsNoticeFacet).value
-  const live = registry.observe(factoryJobsFacet).value
+  const live = history?.jobs ?? registry.observe(factoryJobsFacet).value
   const [preview, setPreview] = useState<'sample' | 'empty'>()
   const jobs: readonly (
     | (typeof samples)[number]
@@ -163,6 +160,7 @@ export function Manufacturing() {
       : preview === 'empty'
         ? []
         : live.map(liveJob)
+  const viewJob = history?.viewJob ?? ((job: string) => open({ job }))
   const openWorkspace = available ? () => open() : undefined
   const start = available ? () => open({ action: 'new-job' }) : undefined
   const [query, setQuery] = useState('')
@@ -197,6 +195,7 @@ export function Manufacturing() {
   return (
     <>
       <AreaMenu>
+        {!preview && history?.refresh}
         <ActionButton
           Element="button"
           type="button"
@@ -244,6 +243,7 @@ export function Manufacturing() {
                 icon="arrowRight"
               />
             </div>
+            {!preview && history?.footer}
           </div>
         ) : (
           <div
@@ -336,22 +336,27 @@ export function Manufacturing() {
                     </span>
                   </div>
                   {expandedId === job.id && (
-                    <div ref={actionBar} className="flex justify-end p-2 pt-1">
-                      <DashboardButton
-                        primary
-                        size="sm"
-                        onClick={
-                          typeof job.id === 'string'
-                            ? () => open({ job: String(job.id) })
-                            : undefined
-                        }
-                        label="View Job Details"
-                      />
+                    <div
+                      ref={actionBar}
+                      className="flex flex-col gap-2 p-2 pt-1"
+                    >
+                      {'summary' in job && history?.project(job.summary)}
+                      <div className="flex justify-end">
+                        <DashboardButton
+                          primary
+                          size="sm"
+                          onClick={
+                            'summary' in job ? () => viewJob(job.id) : undefined
+                          }
+                          label="View Job Details"
+                        />
+                      </div>
                     </div>
                   )}
                 </li>
               ))}
             </ul>
+            {!preview && history?.footer}
           </div>
         )}
       </section>

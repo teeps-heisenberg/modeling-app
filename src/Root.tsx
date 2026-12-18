@@ -12,6 +12,7 @@ import { useApp } from '@src/lib/boot'
 import { ReduceMotionContext } from '@src/lib/settings/ReduceMotionContext'
 import { routerService } from '@src/registry/contracts/router'
 import { RouterServiceSync } from '@src/registry/extensions/router/RouterServiceSync'
+import { ProjectSwitchGuard } from '@src/lib/workspaces/ProjectSwitchGuard'
 import { useSelector } from '@xstate/react'
 import { useLayoutEffect } from 'react'
 import { Outlet } from 'react-router-dom'
@@ -41,6 +42,7 @@ function RootLayout() {
   return (
     <>
       <RouterServiceSync router={router} />
+      <ProjectSwitchGuard />
       <OpenInDesktopAppHandler>
         <RouteEffects />
         <Auth>

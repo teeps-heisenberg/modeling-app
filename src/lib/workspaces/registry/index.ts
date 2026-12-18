@@ -53,6 +53,7 @@ import {
   workspaceDefinitionsFacet,
   workspaceAreasFacet,
   workspaceTabsService,
+  projectSwitchGuardService,
   navigationFacet,
 } from '@src/lib/workspaces/registry/contract'
 
@@ -213,12 +214,14 @@ export default [
       areas: observe(workspaceAreasFacet),
       projects: observeService(projectSessionService),
       router: observeService(routerService),
+      switchGuard: observeService(projectSwitchGuardService),
       editors: observeService(editorsService),
       save: observeService(editorSaveService),
       settings: observeService(settingsService),
     },
     create: ({
       router,
+      switchGuard,
       editors,
       save,
       settings,
@@ -248,7 +251,8 @@ export default [
         store,
         () => router.current.value,
         () => editors.current.value,
-        () => save.current.value
+        () => save.current.value,
+        () => switchGuard.current.peek()
       )
       const tabs = Object.assign(store, actions, {
         projectProblem: shared.problem,

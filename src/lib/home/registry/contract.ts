@@ -27,10 +27,10 @@ export const {
     string | undefined,
     string | undefined
   >('home.libraryProjectWorkspace', (items) => items.find(Boolean)),
-  // Return true when the active project can open the form in its own tab.
-  factoryJobActionsService: service<{ start(): boolean }>(
-    'home.factoryJobActions'
-  ),
+  // Confirm replacement before navigating in either a project or Home.
+  factoryJobActionsService: service<{
+    start(openHome: () => Promise<void>): Promise<void>
+  }>('home.factoryJobActions'),
   factoryJobsNoticeFacet: new Facet<string | undefined, string | undefined>(
     'home.factoryJobsNotice',
     (items) => items.find(Boolean)

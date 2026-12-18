@@ -1,4 +1,5 @@
 import type { Workspace } from '@src/lib/workspaces/layout'
+import type { ProjectSwitchGuardService } from '@src/lib/workspaces/registry/contract'
 import type { EditorsService } from '@src/lib/editors/registry/contract'
 import type { EditorSave } from '@src/lib/save/registry/contract'
 import type { RouterRegistryService } from '@src/registry/contracts/router'
@@ -42,7 +43,8 @@ export function createTabActions(
   store: ReturnType<typeof createWorkspaceTabs>,
   getRouter: () => RouterRegistryService | undefined,
   getEditors: () => EditorsService | undefined,
-  getSave: () => EditorSave | undefined
+  getSave: () => EditorSave | undefined,
+  getSwitchGuard?: () => ProjectSwitchGuardService | undefined
 ) {
   let closing = false
   async function leaveTabs(
@@ -114,6 +116,21 @@ export function createTabActions(
         const neighbor =
           current.slice(index + 1).find((tab) => !ids.has(tab.id)) ??
           current.slice(0, index).findLast((tab) => !ids.has(tab.id))
+        // A blocked navigation resolves before the user answers. Keep the closing tab until they agree.
+        if (neighbor && neighbor.scope !== 'global') {
+          const decision = getSwitchGuard?.()?.beforeSwitch(
+            router.location.peek().pathname,
+            new URL(neighbor.href, 'https://app.zoo.dev').pathname
+          )
+          if (
+            decision &&
+            (!(await decision) ||
+              !stillCurrent() ||
+              unsaved().length ||
+              store.activeId.peek() !== current[index].id)
+          )
+            return
+        }
         await transitionTab(store, neighbor ?? 'empty', () => {
           if (!stillCurrent() || unsaved().length) return
           return router.navigate(neighbor?.href ?? PATHS.HOME, {

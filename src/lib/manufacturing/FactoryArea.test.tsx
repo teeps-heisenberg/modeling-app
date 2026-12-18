@@ -29,6 +29,7 @@ import {
   within,
 } from '@testing-library/react'
 import { contribute, provide, Registry, slot } from 'plankton'
+import ModalContainer from 'react-modal-promise'
 import { onTestFinished, afterEach, expect, it, vi } from 'vitest'
 import {
   createMemoryRouter,
@@ -893,6 +894,7 @@ async function newJobFromLocalProject(draft: FactoryDraft) {
     <>
       <ManufacturingArea />
       <ProjectFactoryArea opening={opening} />
+      <ModalContainer enterTimeout={0} exitTimeout={0} />
     </>
   )
   return { account, request, select }
@@ -938,18 +940,32 @@ it.each(['specs', 'PDF', 'added part', 'revision'])(
               fields: partSpecFields(part.entry),
               jobId: kind === 'revision' ? 'sent-job' : undefined,
             }
-    const { account, request } = await newJobFromLocalProject(draft)
-    const start = () => clickButton('Submit a New Job')
+    const { account, request, select } = await newJobFromLocalProject(draft)
+    const start = async () => {
+      clickButton('Submit a New Job')
+      return screen.findByRole('dialog', {
+        name: 'Discard your unfinished manufacturing submission?',
+      })
+    }
     const reads = request.mock.calls.length
-    start()
+    const dialog = await start()
+    expect(dialog).toHaveTextContent('Assembly')
+    expect(dialog).toHaveTextContent('Fixture')
+    expect(select).not.toHaveBeenCalled()
+    expect(account.draft.peek()).toBe(draft)
     expect(
-      screen.getByText('Discard your unfinished manufacturing submission?')
-    ).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Go back' })).toHaveFocus()
+      within(dialog).getByRole('button', { name: 'Go back' })
+    ).toHaveFocus()
     clickButton('Go back')
-    expect(account.draft.peek()).toEqual(draft)
-    start()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(account.draft.peek()).toBe(draft)
+    expect(account.catalog).toHaveBeenCalledTimes(1)
+    expect(select).not.toHaveBeenCalled()
+    await start()
     clickButton('Discard and continue')
+    await waitFor(() =>
+      expect(select).toHaveBeenCalledWith('manufacture-kcl', 'factory.part')
+    )
     const picker = await screen.findByRole('combobox', {
       name: 'Project Files',
     })
@@ -961,6 +977,21 @@ it.each(['specs', 'PDF', 'added part', 'revision'])(
     expect(request).toHaveBeenCalledTimes(reads)
   }
 )
+
+it('ignores a stale discard after the shared submission changes', async () => {
+  const part = cloudPart('main.kcl')
+  const { account, select } = await newJobFromLocalProject({ parts: [part] })
+  clickButton('Submit a New Job')
+  await screen.findByRole('dialog')
+  const changed = { parts: [part], fields: partSpecFields(part.entry) }
+  act(() => {
+    account.draft.value = changed
+  })
+  clickButton('Discard and continue')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(account.draft.peek()).toBe(changed)
+  expect(select).not.toHaveBeenCalled()
+})
 
 it('does not discard a pending or unconfirmed submission on a new job request', async () => {
   const draft = { candidate: cloudPart('main.kcl') }

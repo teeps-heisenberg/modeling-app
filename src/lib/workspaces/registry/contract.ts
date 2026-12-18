@@ -62,12 +62,20 @@ type Navigation = {
   read: (url: URL) => ProjectDestination | undefined
   publish: typeof projectWorkspaceHref
 }
+export type ProjectSwitchGuardService = {
+  beforeSwitch: (from: string, to: string) => Promise<boolean> | undefined
+}
+
 export const {
+  projectSwitchGuardService,
   workspaceDefinitionsFacet,
   workspaceAreasFacet,
   workspaceTabsService,
   navigationFacet,
 } = contract({
+  projectSwitchGuardService: service<ProjectSwitchGuardService>(
+    'workspaces.projectSwitchGuard'
+  ),
   workspaceTabsService: service<
     ReturnType<typeof createWorkspaceTabs> &
       ReturnType<typeof createTabActions> & {

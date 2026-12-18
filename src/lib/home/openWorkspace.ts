@@ -45,14 +45,15 @@ export function useOpenWorkspace(section: Section) {
       params.action === 'new-job'
         ? registry.optional(factoryJobActionsService)
         : undefined
-    if (job?.start()) return
-    void openHomeTab(
-      tabs,
-      registry.required(routerService).navigate,
-      workspace,
-      job ? 'factory.jobs' : area,
-      params,
-      job ? { preferActive: true, revealOnce: true } : undefined
-    ).catch(reportRejection)
+    const openHome = () =>
+      openHomeTab(
+        tabs,
+        registry.required(routerService).navigate,
+        workspace,
+        job ? 'factory.jobs' : area,
+        params,
+        job ? { preferActive: true, revealOnce: true } : undefined
+      )
+    void (job ? job.start(openHome) : openHome()).catch(reportRejection)
   }
 }

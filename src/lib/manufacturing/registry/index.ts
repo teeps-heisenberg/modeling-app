@@ -1,5 +1,8 @@
 import { routerService } from '@src/registry/contracts/router'
-import { reportRejection } from '@src/lib/trap'
+import { getProjectShellBasePath } from '@src/lib/projectSession/next/routePaths'
+import { projectRoute } from '@src/lib/routePaths'
+import toast from 'react-hot-toast'
+import { confirmDiscard } from '@src/lib/manufacturing/DiscardActions'
 import { stepExtension } from '@src/lib/manufacturing/part'
 import { projectSessionService } from '@src/lib/projectSession/next/contract'
 import { projectRouteFile } from '@src/lib/projectSession/next/routeEditor'
@@ -21,6 +24,7 @@ import type { WorkspaceCandidate } from '@src/lib/workspaces/matching'
 import { area } from '@src/lib/workspaces/presets'
 import {
   navigationFacet,
+  projectSwitchGuardService,
   workspaceAreasFacet,
   workspaceDefinitionsFacet,
   workspaceTabsService,
@@ -28,7 +32,10 @@ import {
 } from '@src/lib/workspaces/registry/contract'
 import { observeService } from '@src/registry/inputs'
 import { createZdsPlugin } from '@src/registry/createZdsPlugin'
-import { createFactoryAccount } from '@src/lib/manufacturing/account'
+import {
+  createFactoryAccount,
+  hasSubmissionChanges,
+} from '@src/lib/manufacturing/account'
 import {
   factoryService,
   type FactoryState,
@@ -48,20 +55,89 @@ const account = factory({
     return {
       items: [
         provide(factoryService, state),
-        provide(factoryJobActionsService, {
-          start() {
+        provide(projectSwitchGuardService, {
+          beforeSwitch(from, to) {
             const value = state.peek()
-            if ('account' in value) value.account.requestNewJob()
-            const tab = tabs.current.peek()?.selection.peek()
-            if (!tab || tab.workspace.defaultScope === 'global') return false
+            if (!('account' in value)) return
+            const { account } = value
+            const draft = account.draft.peek()
+            if (draft.receipt) return
+            const part = draft.parts?.[0] ?? draft.candidate
+            if (!part && !hasSubmissionChanges(draft)) return
+            const destination = getProjectShellBasePath(to)
+            if (!destination || destination === getProjectShellBasePath(from))
+              return
+            if (part?.project) {
+              const { id, root } = part.project
+              const owner = projectRoute(
+                id
+                  ? { type: 'cloud', projectId: id }
+                  : { type: 'local', path: root }
+              )
+              if (destination === owner) return
+            }
+            if (!account.canReplace(draft)) {
+              toast.error(
+                'Finish the current manufacturing request before switching projects.'
+              )
+              return Promise.resolve(false)
+            }
+            if (!hasSubmissionChanges(draft)) {
+              account.draft.value = {}
+              return
+            }
+            return confirmDiscard({
+              source: part?.source,
+              switching: true,
+            }).then((discard) => {
+              if (
+                !discard ||
+                state.peek() !== value ||
+                !account.canReplace(draft)
+              )
+                return false
+              account.draft.value = {}
+              return true
+            })
+          },
+        }),
+        provide(factoryJobActionsService, {
+          async start(openHome) {
+            const store = tabs.current.peek()
+            const tab = store?.selection.peek()
+            const value = state.peek()
+            if ('account' in value) {
+              const { account } = value
+              const draft = account.draft.peek()
+              if (!account.canReplace(draft)) return
+              if (hasSubmissionChanges(draft)) {
+                const active = store?.items
+                  .peek()
+                  .find((item) => item.id === tab?.tabId)
+                const accepted = await confirmDiscard({
+                  source: (draft.parts?.[0] ?? draft.candidate)?.source,
+                  project:
+                    active && active.scope !== 'global'
+                      ? active.opening.project.peek().metadata.title
+                      : undefined,
+                })
+                if (
+                  !accepted ||
+                  state.peek() !== value ||
+                  tabs.current.peek()?.selection.peek() !== tab ||
+                  !account.canReplace(draft)
+                )
+                  return
+              }
+              account.draft.value = {}
+            }
+            if (!tab || tab.workspace.defaultScope === 'global')
+              return openHome()
             // A supporting file can enter Manufacture without offering it as its default editor.
             const target =
               tab.options.find(({ id }) => isManufactureProject(id))?.id ??
               otherFile.workspace.id
-            void Promise.resolve(tab.select(target, 'factory.part')).catch(
-              reportRejection
-            )
-            return true
+            await tab.select(target, 'factory.part')
           },
         }),
         contribute(factoryJobsNoticeFacet, () => {

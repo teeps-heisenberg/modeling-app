@@ -8,10 +8,7 @@ import {
   MultipleSolidsError,
   type Part,
 } from '@src/lib/manufacturing/part'
-import {
-  workspaceVisibility,
-  workspaceVisibilityService,
-} from '@src/lib/workspaces/registry/visibility'
+import { workspaceVisibilityService } from '@src/lib/workspaces/registry/visibility'
 import { appHeaderEndItemsFacet } from '@src/lib/appHeader/registry/contract'
 import {
   authService,
@@ -1087,7 +1084,7 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
     writeFile: vi.fn(),
   })
   const account = await projectQuote(projects, undefined, [
-    workspaceVisibility,
+    workspaces,
     contribute(workspaceAreasFacet, () => ({
       id: 'ttc',
       label: 'Zookeeper',
@@ -1117,7 +1114,19 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
   const { request } = mockCloudQuote(() => assemblyResponse(files, revision))
   const validation = Promise.withResolvers<Error>()
   checkBodies.mockReturnValueOnce(validation.promise)
-  render(openAssembly(projects, { files })('pin.kcl'))
+  const view = openAssembly(projects, { files })('pin.kcl')
+  const tabs = registry.required(workspaceTabsService)
+  tabs.library.active.value = arrangement
+  tabs.visitProject(
+    {
+      scope: 'file',
+      file: { project: { kind: 'cloud', id: cloudProjectId }, path: 'pin.kcl' },
+    },
+    view.props.opening,
+    projects.retain,
+    'manufacture-kcl'
+  )
+  render(view)
 
   await chooseModel(entry)
   await waitFor(() => expect(checkBodies).toHaveBeenCalledOnce())
@@ -1139,6 +1148,7 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
   expect(visibility.isOpen('ttc')).toBe(false)
   clickButton('Open Zookeeper for help')
   expect(visibility.isOpen('ttc')).toBe(true)
+  expect(arrangement.reveal.peek()).toEqual({ placementId: 'chat' })
   expect(await screen.findByText(/How can I split bracket.kcl/)).toBeVisible()
   expect(navigate).not.toHaveBeenCalled()
   expect(account.draft.peek()).toBe(draft)

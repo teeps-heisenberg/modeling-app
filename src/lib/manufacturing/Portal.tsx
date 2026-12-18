@@ -12,7 +12,11 @@ import {
   sameProject,
 } from '@src/lib/manufacturing/part'
 import { projectSessionService } from '@src/lib/projectSession/next/contract'
-import { workspaceAreasFacet } from '@src/lib/workspaces/registry/contract'
+import {
+  workspaceAreasFacet,
+  workspaceTabsService,
+} from '@src/lib/workspaces/registry/contract'
+import { leaves } from '@src/lib/workspaces/layout'
 import { workspaceVisibilityService } from '@src/lib/workspaces/registry/visibility'
 import { isErr } from '@src/lib/trap'
 import { openExternalBrowserIfDesktop } from '@src/lib/openWindow'
@@ -91,7 +95,7 @@ function SolidHelp({ issue }: { issue: MultipleSolidsError }) {
 
   if (visibility.isOpen(chat.id))
     return (
-      <p className="m-0 text-sm">
+      <p className="m-0 text-sm" role="status">
         <strong>Ask Zookeeper:</strong> “How can I split {issue.entry} into one
         KCL file per part?”
       </p>
@@ -105,11 +109,21 @@ function SolidHelp({ issue }: { issue: MultipleSolidsError }) {
       className="self-start"
       onClick={() => {
         if (
-          opening &&
-          !opening.signal.aborted &&
-          sessions?.currentSession.peek() === opening
+          !opening ||
+          opening.signal.aborted ||
+          sessions?.currentSession.peek() !== opening
         )
-          visibility.setOpen(chat, true)
+          return
+        visibility.setOpen(chat, true)
+        const workspace = registry
+          .optional(workspaceTabsService)
+          ?.library.active.peek()
+        const pane =
+          workspace &&
+          leaves(workspace.get()).find(
+            (item) => item.areaId === chat.id && !item.collapsed
+          )
+        if (pane) workspace.revealPlacement(pane.id)
       }}
     >
       <CustomIcon name="sparkles" className="size-4 text-chat" aria-hidden />
@@ -131,7 +145,7 @@ export function ModelError({
     return (
       <div className={styles.solidWarning} ref={revealError}>
         <div role="alert" id={id} className={styles.solidDescription}>
-          <strong className="flex items-center gap-1.5 text-amber-800 dark:text-warn-20">
+          <strong className="flex items-center gap-1.5 text-warn-80 dark:text-warn-20">
             <CustomIcon
               name="triangleExclamation"
               className="size-5 shrink-0"

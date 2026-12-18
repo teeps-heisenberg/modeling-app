@@ -19,7 +19,11 @@ import { createTestKclExecutionSettings } from '@src/lib/kcl/scene/executionSett
 import * as geometry from '@src/lib/kcl/scene/open'
 import { createTestSettings } from '@src/lib/kcl/testFixtures'
 import { checkBodies } from '@src/lib/manufacturing/bodyCheck'
-import { foreignImportMessage, type Part } from '@src/lib/manufacturing/part'
+import {
+  foreignImportMessage,
+  MultipleSolidsError,
+  type Part,
+} from '@src/lib/manufacturing/part'
 import { settingsService } from '@src/registry/contracts/settings'
 import { loadWasm } from '@src/unitTestUtils'
 
@@ -235,13 +239,14 @@ it.each([true, false])(
         bodyReplies(['solid', 'solid'], ['hidden', 'visible'])
       )
     const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
-    if (explicit)
+    if (explicit) {
+      expect(issue).toBeInstanceOf(MultipleSolidsError)
       expect(issue).toMatchObject({
-        message: expect.stringContaining(
-          'model.kcl contains multiple solid bodies'
-        ),
+        entry: 'model.kcl',
+        project: { root: '/project' },
+        message: expect.stringContaining('multiple solid bodies'),
       })
-    else expect(issue).toEqual(new Map([['model.kcl', []]]))
+    } else expect(issue).toEqual(new Map([['model.kcl', []]]))
     expect(close).toHaveBeenCalledOnce()
   }
 )

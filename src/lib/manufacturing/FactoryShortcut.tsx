@@ -15,14 +15,14 @@ export function FactoryShortcut({ className }: AppHeaderItemProps) {
     <button
       type="button"
       className={className + ' [-webkit-app-region:no-drag]'}
-      title="Request a Zoo Manufacturing quote"
-      aria-label="Request a Zoo Manufacturing quote"
+      title="Open Manufacture workspace"
+      aria-label="Open Manufacture workspace"
       onClick={() =>
         void Promise.resolve(selection.select(target.id)).catch(reportRejection)
       }
     >
       <CustomIcon name="clipboardCheckmark" aria-hidden className="h-4 w-4" />
-      <span className="hidden lg:inline">Request quote</span>
+      <span className="hidden lg:inline">Manufacture</span>
     </button>
   )
 }

@@ -1430,9 +1430,12 @@ it('opens Manufacture for the current KCL file from the header and hides the sho
     </WorkspaceSelectionContext.Provider>
   )
   const view = render(header('modeling'))
-  fireEvent.click(
-    screen.getByRole('button', { name: 'Request a Zoo Manufacturing quote' })
-  )
+  const shortcut = screen.getByRole('button', {
+    name: 'Open Manufacture workspace',
+  })
+  expect(shortcut).toHaveTextContent('Manufacture')
+  expect(shortcut).toHaveAttribute('title', 'Open Manufacture workspace')
+  fireEvent.click(shortcut)
   expect(select).toHaveBeenCalledWith('manufacture-kcl')
   view.rerender(header('manufacture-kcl'))
   expect(screen.queryByRole('button')).toBeNull()
@@ -1529,6 +1532,12 @@ it('keeps an unfinished manufacturing submission until the user confirms replaci
   expect(
     screen.getByText('Discard your unfinished manufacturing submission?')
   ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Go back' })).toHaveFocus()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Discard and continue' }),
+    { detail: 2 }
+  )
+  expect(account.draft.peek()).toBe(unfinished)
   fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
   expect(account.draft.peek()).toBe(unfinished)
   start()
@@ -1538,6 +1547,18 @@ it('keeps an unfinished manufacturing submission until the user confirms replaci
     jobId,
     parts: [{ entry: 'main.kcl' }],
   })
+  const revision = account.draft.peek()
+  render(<GlobalFactoryArea />)
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Cancel revision' })
+  )
+  const keep = screen.getByRole('button', { name: 'Go back' })
+  expect(keep).toHaveFocus()
+  fireEvent.click(keep)
+  expect(account.draft.peek()).toBe(revision)
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel revision' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Discard and continue' }))
+  expect(account.draft.peek().parts).toBeUndefined()
 })
 
 it.each([

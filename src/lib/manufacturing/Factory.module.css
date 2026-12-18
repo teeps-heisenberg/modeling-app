@@ -311,7 +311,7 @@
 }
 @container manufacture (height < 16rem) or (width < 18rem) {
   .area .make .primary {
-    @apply gap-1 px-2 py-1 text-xs;
+    @apply min-h-0 gap-1 px-2 py-1 text-xs;
   }
   .area .specs :is(select, input) {
     @apply h-7 px-1.5 text-xs;

@@ -1,3 +1,7 @@
+import {
+  discardQuestion,
+  DiscardActions,
+} from '@src/lib/manufacturing/DiscardActions'
 import { ActionButton } from '@src/components/ActionButton'
 import { partExtension, type Part } from '@src/lib/manufacturing/part'
 import type { FactoryCustomerJobDetail } from '@kittycad/lib'
@@ -333,30 +337,28 @@ function JobDetail({
           ))}
           {canRevise && (
             <div className="flex flex-wrap items-center gap-2">
-              {confirming && (
+              {confirming ? (
                 <>
                   <p role="status" className="m-0 w-full">
-                    Discard your unfinished manufacturing submission?
+                    {discardQuestion}
                   </p>
-                  <ActionButton
-                    Element="button"
-                    type="button"
-                    variant="secondary"
-                    onClick={() => setReplacing(undefined)}
-                  >
-                    Go back
-                  </ActionButton>
+                  <DiscardActions
+                    disabled={blocked}
+                    keep={() => setReplacing(undefined)}
+                    discard={revise}
+                  />
                 </>
+              ) : (
+                <ActionButton
+                  Element="button"
+                  type="button"
+                  variant="primary"
+                  disabled={blocked}
+                  onClick={revise}
+                >
+                  Revise job
+                </ActionButton>
               )}
-              <ActionButton
-                Element="button"
-                type="button"
-                variant={confirming ? 'destructive' : 'primary'}
-                disabled={blocked}
-                onClick={revise}
-              >
-                {confirming ? 'Discard and continue' : 'Revise job'}
-              </ActionButton>
             </div>
           )}
           <dl className={styles.summary}>

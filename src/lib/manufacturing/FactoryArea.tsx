@@ -1,3 +1,7 @@
+import {
+  discardQuestion,
+  DiscardActions,
+} from '@src/lib/manufacturing/DiscardActions'
 import { ActionButton } from '@src/components/ActionButton'
 import {
   sameProject,
@@ -58,9 +62,11 @@ function Request({
         order.lines.some((line, index) => line.part !== parts[index])))
   const choosing = !part || picking !== undefined
   const [problem, setProblem] = useState('')
+  const [canceling, setCanceling] = useState<FactoryDraft>()
   const root = binding?.opening.project.value.contents.path
   const reset = () => {
-    if (account?.pending.peek()) return
+    if (account?.pending.peek() || draft.peek() !== state) return
+    setCanceling(undefined)
     setProblem('')
     draft.value = {}
   }
@@ -222,15 +228,28 @@ function Request({
                   with the versions you last submitted. Use Change part for each
                   model you want to update, then submit the revision.
                 </p>
-                <ActionButton
-                  Element="button"
-                  type="button"
-                  variant="secondary"
-                  disabled={pending}
-                  onClick={reset}
-                >
-                  Cancel revision
-                </ActionButton>
+                {canceling === state ? (
+                  <div className={styles.partActions}>
+                    <p role="status" className="m-0 w-full">
+                      {discardQuestion}
+                    </p>
+                    <DiscardActions
+                      disabled={pending}
+                      keep={() => setCanceling(undefined)}
+                      discard={reset}
+                    />
+                  </div>
+                ) : (
+                  <ActionButton
+                    Element="button"
+                    type="button"
+                    variant="secondary"
+                    disabled={pending}
+                    onClick={() => setCanceling(state)}
+                  >
+                    Cancel revision
+                  </ActionButton>
+                )}
               </div>
             )}
             {message && (

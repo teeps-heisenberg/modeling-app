@@ -1,5 +1,9 @@
 import { useSignals } from '@preact/signals-react/runtime'
 import { useEffect, useState } from 'react'
+import {
+  discardQuestion,
+  DiscardActions,
+} from '@src/lib/manufacturing/DiscardActions'
 import { ActionButton } from '@src/components/ActionButton'
 import { CustomIcon } from '@src/components/CustomIcon'
 import { useApp } from '@src/lib/boot'
@@ -151,7 +155,7 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
       onSubmit={(event) => {
         event.preventDefault()
         setProblem('')
-        if (!available || busy || !showAction) return
+        if (!available || busy || !showAction || confirming) return
         if (!account || blocked) void open()
         else if (!selected) void open(draft?.receipt ? {} : undefined)
         else if (!canPrepare(selected))
@@ -166,39 +170,36 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
                 }
               : undefined
           )
-        } else if (conflict && !confirming) setReplace(draft)
+        } else if (conflict) setReplace(draft)
         else void chooseProjectPart()
       }}
     >
       <ManufactureWidget
         startAction={
           available && showAction ? (
-            <>
-              {confirming && (
-                <ActionButton
-                  Element="button"
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => setReplace(undefined)}
-                >
-                  Go back
-                </ActionButton>
-              )}
+            confirming ? (
+              <DiscardActions
+                disabled={busy}
+                keep={() => setReplace(undefined)}
+                discard={() => {
+                  if (!selected || !canPrepare(selected)) {
+                    setProblem('The model or quote changed. Try again.')
+                    return
+                  }
+                  void chooseProjectPart()
+                }}
+              />
+            ) : (
               <ActionButton
                 Element="button"
                 type="submit"
-                variant={confirming ? 'destructive' : 'primary'}
-                size="sm"
-                className="max-w-full"
+                variant="primary"
+                className={styles.primary}
                 disabled={busy}
                 aria-busy={busy}
               >
                 {busy ? (
                   'Preparing…'
-                ) : confirming ? (
-                  'Discard and continue'
                 ) : blocked ? (
                   draft?.copyUncertain ? (
                     'Check copy'
@@ -212,7 +213,7 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
                   </span>
                 )}
               </ActionButton>
-            </>
+            )
           ) : binding ? null : undefined
         }
       >
@@ -285,11 +286,7 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
             </span>
           )}
 
-          {confirming && (
-            <output className="text-xs">
-              Discard your unfinished manufacturing submission?
-            </output>
-          )}
+          {confirming && <output className="text-xs">{discardQuestion}</output>}
         </div>
       </ManufactureWidget>
     </form>

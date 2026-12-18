@@ -316,7 +316,7 @@ export function Manufacturing() {
                       <span className="block text-2 tabular-nums">
                         {typeof job.id === 'number'
                           ? 'Job #' + job.id
-                          : 'Factory job'}
+                          : 'Zoo Manufacturing'}
                       </span>
                       <span className="block">{job.name}</span>
                     </button>

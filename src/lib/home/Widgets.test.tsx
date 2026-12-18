@@ -349,7 +349,7 @@ it('links the most recently modified accessible projects to their own project ro
   expect(links[0]).toHaveAttribute('href', '/project/one%2Ftwo')
 })
 
-it('opens the same Factory job from Design without starting a new quote', async () => {
+it('opens the same manufacturing job from Design without starting a new quote', async () => {
   const { router, providers } = await setup()
   await act(() =>
     registry.replace(providers, [
@@ -361,7 +361,9 @@ it('opens the same Factory job from Design without starting a new quote', async 
   )
   await act(() => router.navigate('/home?workspace=design'))
   click('Expand Manufacturing')
-  const job = await screen.findByRole('button', { name: /Factory job.*Mount/ })
+  const job = await screen.findByRole('button', {
+    name: 'Zoo Manufacturing Mount',
+  })
   const row = job.closest('li')
   if (!row) throw new Error('Missing job row')
   expect(within(row).getByText('Awaiting quote')).toBeVisible()

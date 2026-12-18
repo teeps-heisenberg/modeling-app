@@ -795,7 +795,9 @@ it('opens real jobs and new quotes from the dashboard, keeping previews separate
   fireEvent.change(screen.getByRole('searchbox'), {
     target: { value: 'Clamp' },
   })
-  fireEvent.click(screen.getByRole('button', { name: /Clamp plate/ }))
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Zoo Manufacturing Clamp plate' })
+  )
   fireEvent.click(screen.getByText('View Job Details'))
   expect(navigate).toHaveBeenLastCalledWith(
     '/home?workspace=manufacture&job=' + id,

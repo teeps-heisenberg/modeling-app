@@ -87,12 +87,13 @@ export function openHomeTab(
   navigate: NavigateFunction,
   workspace: string,
   areaId?: string,
-  params?: Record<string, string>
+  params?: Record<string, string>,
+  preferredTabId?: string
 ) {
   const search = new URLSearchParams({ workspace, ...params })
   const href = `${PATHS.HOME}?${search}`
-  const existing = areaId
-    ? tabs?.items.peek().find((tab) => {
+  const matches = areaId
+    ? tabs?.items.peek().filter((tab) => {
         if (tab.scope !== 'global') return false
         const [path, query] = tab.href.split('?')
         return (
@@ -101,6 +102,8 @@ export function openHomeTab(
         )
       })
     : undefined
+  const existing =
+    matches?.find((tab) => tab.id === preferredTabId) ?? matches?.[0]
   const state = workspaceTabHistory(
     existing?.id ?? 'home:' + crypto.randomUUID()
   )

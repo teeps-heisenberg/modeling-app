@@ -1760,8 +1760,16 @@ describe('project screen', () => {
     expect(router.state.location.search).toBe(
       '?workspace=manufacture&action=new-job'
     )
+    const tabs = services.required(workspaceTabsService)
+    const firstTab = tabs.activeId.peek()
     const form = () =>
       screen.findByRole('button', { name: 'Collapse New Manufacturing Job' })
+    await form()
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Manufacturing Workspace' })
+    )
+    await waitFor(() => expect(tabs.activeId.peek()).not.toBe(firstTab))
+    const secondTab = tabs.activeId.peek()
     fireEvent.click(await form())
     expect(
       await screen.findByRole('button', {
@@ -1772,6 +1780,7 @@ describe('project screen', () => {
       await screen.findByRole('button', { name: 'Submit a New Job' })
     )
     expect(await form()).toBeVisible()
+    expect(tabs.activeId.peek()).toBe(secondTab)
     router.dispose()
   })
   it('opens Manufacture in the active KCL tab from Design without quick specs', async ({
@@ -1842,6 +1851,20 @@ describe('project screen', () => {
     ).toBeVisible()
     await act(() => router.navigate(-1))
     await header.findByRole('button', { name: shortcut })
+    await act(() => router.navigate(1))
+    expect(
+      await screen.findByRole('button', {
+        name: 'Expand New Manufacturing Job',
+      })
+    ).toBeVisible()
+    await act(() =>
+      router.navigate('/local/%2Fprojects%2FBracket?workspace=project', {
+        state: { workspaceTabId: tab },
+      })
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Expand Manufacturing' })
+    )
     await start()
     expect(await visibleForm()).toBeVisible()
     const layout = tabs.selection.peek()?.arrangement

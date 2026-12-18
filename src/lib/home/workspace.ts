@@ -85,6 +85,7 @@ export function createHomeWorkspace({
         }
       })
     )
+    let revealedKey: string | undefined
     const stop = effect(() => {
       const store = tabs.value
       const { location, workspace, empty } = route.value
@@ -103,9 +104,11 @@ export function createHomeWorkspace({
         !workspace ||
         !id ||
         store.activeId.peek() !== id ||
-        request?.href !== pathname + search
+        request?.href !== pathname + search ||
+        key === revealedKey
       )
         return
+      revealedKey = key
       const area = areas
         .peek()
         .find((item) => item.scope === 'global' && item.id === request.areaId)

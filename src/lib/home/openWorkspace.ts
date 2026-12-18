@@ -51,7 +51,8 @@ export function useOpenWorkspace(section: Section) {
       registry.required(routerService).navigate,
       workspace,
       job ? 'factory.jobs' : area,
-      params
+      params,
+      job ? tabs?.activeId.peek() : undefined
     ).catch(reportRejection)
   }
 }

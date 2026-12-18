@@ -273,9 +273,10 @@ export function createProjectWorkspace(
         workspace,
         arrangement,
         revealArea:
-          location.state?.revealArea?.href === href &&
+          location.state?.revealArea?.href ===
+            location.pathname + location.search &&
           location.state.workspaceTabId === tabId
-            ? location.state.revealArea
+            ? { key: location.key, areaId: location.state.revealArea.areaId }
             : undefined,
         shared,
         options: [...options, ...globalWorkspaceOptions(globals)],

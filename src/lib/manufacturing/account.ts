@@ -1,5 +1,6 @@
 import type { Part } from '@src/lib/manufacturing/part'
 import { factory, type FactoryCustomerJobSummary } from '@kittycad/lib'
+import { validate } from 'uuid'
 import { computed, signal } from '@preact/signals-core'
 import { createKCClient } from '@src/lib/kcClient'
 import type { FactoryJob } from '@src/lib/home/registry/contract'
@@ -9,19 +10,28 @@ import {
   submitJob,
   type Order,
   type Outcome,
+  type submittedModels,
 } from '@src/lib/manufacturing/api'
 
-// The selected part is a snapshot, independent of the current editor.
+// The selected parts are snapshots, independent of the current editor.
 // Keep one quote in memory for this signed-in account across project changes.
 export interface FactoryDraft {
-  part?: Part
+  parts?: Part[]
+  copyUncertain?: boolean
+  picking?: number
+  jobId?: string
   projectRoot?: string
   order?: Order
   receipt?: Extract<Outcome, { kind: 'submitted' }>
   fields?: Readonly<Record<string, string>>
 }
 
-export type RecentJob = FactoryJob
+export interface RecentJob extends FactoryJob {
+  projectId?: string
+  partCount?: number
+  jobVersionId?: string
+  submitted?: ReturnType<typeof submittedModels>
+}
 
 export function summary(
   job: Pick<FactoryCustomerJobSummary, 'id' | 'status'> &
@@ -32,6 +42,10 @@ export function summary(
     id: job.id,
     createdAt: job.created_at,
     updatedAt: job.updated_at,
+    projectId:
+      job.project_id && validate(job.project_id) ? job.project_id : undefined,
+    partCount: typeof job.part_count === 'number' ? job.part_count : undefined,
+    jobVersionId: job.current_version_id,
     title: 'Job ' + job.id.slice(0, 8),
     status: status.charAt(0).toUpperCase() + status.slice(1),
     tone: /complete|deliver|shipped/i.test(status)
@@ -42,10 +56,22 @@ export function summary(
   }
 }
 
+// The list identifies the Factory revision, not the model versions.
+function sameSubmission(job: RecentJob, cached?: RecentJob) {
+  return (
+    job.id === cached?.id &&
+    !!job.jobVersionId &&
+    job.jobVersionId === cached.jobVersionId &&
+    !!job.projectId &&
+    job.projectId === cached.projectId
+  )
+}
+
 export function createFactoryAccount(
   token: string,
   org: boolean,
-  owner: string
+  owner: string,
+  orgId?: string
 ) {
   const lifetime = new AbortController()
   const draft = signal<FactoryDraft>({})
@@ -75,10 +101,14 @@ export function createFactoryAccount(
         ? factory.list_org_factory_jobs(params)
         : factory.list_user_factory_jobs(params))
       if (signal.aborted) return
-      const rows = new Map(
-        (pageToken ? history.peek() : []).map((job) => [job.id, job])
-      )
-      for (const job of page.items) rows.set(job.id, summary(job))
+      const known = new Map(history.peek().map((job) => [job.id, job]))
+      const rows = pageToken ? known : new Map<string, RecentJob>()
+      for (const job of page.items) {
+        const row = summary(job)
+        const cached = known.get(job.id)
+        if (sameSubmission(row, cached)) row.submitted = cached?.submitted
+        rows.set(job.id, row)
+      }
       history.value = [...rows.values()]
       nextPage.value = page.next_page
     } catch {
@@ -89,9 +119,21 @@ export function createFactoryAccount(
   }
   return {
     owner,
+    org,
+    orgId,
+    clientFor,
+    lifetime: lifetime.signal,
     draft,
     jobs,
     history,
+    rememberSubmission(row: RecentJob) {
+      if (lifetime.signal.aborted || !row.submitted) return
+      history.value = history
+        .peek()
+        .map((job) =>
+          sameSubmission(row, job) ? { ...job, submitted: row.submitted } : job
+        )
+    },
     nextPage,
     detail(jobId: string, signal: AbortSignal) {
       const params = {
@@ -111,8 +153,12 @@ export function createFactoryAccount(
       lifetime.abort()
       draft.value = {}
     },
-    catalog: (signal: AbortSignal) =>
-      loadCatalog(clientFor(AbortSignal.any([lifetime.signal, signal])), org),
+    catalog: (signal: AbortSignal, includeDelivery = true) =>
+      loadCatalog(
+        clientFor(AbortSignal.any([lifetime.signal, signal])),
+        org,
+        includeDelivery
+      ),
     options: (signal: AbortSignal) =>
       loadOptions(clientFor(AbortSignal.any([lifetime.signal, signal]))),
     // One account can have several Areas. A confirmed upload belongs to the account
@@ -122,7 +168,7 @@ export function createFactoryAccount(
       if (signal.aborted || pending.peek() || uncertain.peek())
         return {
           kind: 'rejected',
-          message: 'Check your Factory jobs before submitting.',
+          message: 'Check your Zoo Manufacturing jobs before submitting.',
         }
       pending.value = true
       try {
@@ -132,8 +178,16 @@ export function createFactoryAccount(
           listing?.abort()
           loading.value = false
           failed.value = false
+          const first = order.lines[0].part
+          const row = summary({
+            ...outcome,
+            project_id: first.project?.id,
+            part_count: order.lines.length,
+          })
+          if (row.projectId) row.submitted = outcome.submitted
+          else row.title = order.lines.map((line) => line.part.entry).join(', ')
           history.value = [
-            { ...summary(outcome), title: order.part.entry },
+            row,
             ...history.peek().filter((job) => job.id !== outcome.id),
           ]
         }

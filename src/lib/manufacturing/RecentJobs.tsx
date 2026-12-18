@@ -1,7 +1,22 @@
+import { ActionButton } from '@src/components/ActionButton'
+import { partExtension, type Part } from '@src/lib/manufacturing/part'
 import type { FactoryCustomerJobDetail } from '@kittycad/lib'
 import { useSignals } from '@preact/signals-react/runtime'
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { validate } from 'uuid'
+import { reportRejection } from '@src/lib/trap'
+import { apiProjectLibraryId } from '@src/lib/cloudProjects/apiProjectLibraries'
+import { cloudStorageService } from '@src/lib/cloudProjects/registry/contract'
+import { UNASSIGNED_ORG_LIBRARY_ID } from '@src/lib/cloudProjects/projectLibraryChange'
+import {
+  CLOUD_PROJECT_LIBRARY_TYPE,
+  PERSONAL_CLOUD_PROJECT_LIBRARY_ID,
+} from '@src/lib/projectLibraries'
+import { projectLibraryTypesFacet } from '@src/registry/contracts/projectLibraries'
+import {
+  newWorkspaceTabHistory,
+  projectWorkspaceHref,
+} from '@src/lib/workspaces/tabs'
 import { CustomIcon } from '@src/components/CustomIcon'
 import { useApp } from '@src/lib/boot'
 import {
@@ -9,6 +24,7 @@ import {
   type RecentJob,
   summary,
 } from '@src/lib/manufacturing/account'
+import { submittedModels } from '@src/lib/manufacturing/api'
 import { Portal } from '@src/lib/manufacturing/Portal'
 import { factoryService } from '@src/lib/manufacturing/registry/contract'
 import { AreaMenu } from '@src/lib/workspaces/AreaMenu'
@@ -43,6 +59,110 @@ function JobSummary({ job }: { job: RecentJob }) {
   )
 }
 
+function CloudProject({ job }: { job: RecentJob }) {
+  useSignals()
+  const { registry } = useApp()
+  const id = job.projectId
+  if (!id) return null
+  const cloud = registry.optional(cloudStorageService)
+  const project = cloud?.projects.value.find((p) => p.id === id)
+  const unavailable =
+    !project && cloud && cloud.projectListStatus.value !== 'unloaded'
+  const libraryId = project?.library_id
+    ? apiProjectLibraryId(project.library_id)
+    : project?.access?.scope === 'organization'
+      ? UNASSIGNED_ORG_LIBRARY_ID
+      : project?.access?.scope === 'personal'
+        ? PERSONAL_CLOUD_PROJECT_LIBRARY_ID
+        : undefined
+  const library = registry
+    .observe(projectLibraryTypesFacet)
+    .value.get(CLOUD_PROJECT_LIBRARY_TYPE)
+    ?.libraries?.find((l) => l.id === libraryId && !l.hiddenByDefault)
+  const models =
+    job.submitted?.file ??
+    (job.partCount
+      ? job.partCount + (job.partCount === 1 ? ' part' : ' parts')
+      : undefined)
+  const latest = project?.revision?.toString()
+  const versions = job.submitted?.versions
+  const label = [library?.title, models].filter(Boolean).join(' · ')
+  return (
+    <div className={styles.project}>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <CustomIcon
+          name="cloud"
+          aria-hidden
+          className="h-4 w-4 shrink-0 text-2"
+        />
+        <strong className="truncate font-medium" title={project?.title ?? id}>
+          {project?.title || 'Cloud project · ' + id.slice(-8)}
+        </strong>
+      </div>
+      {label && (
+        <span className="truncate text-xs text-2" title={label}>
+          {label}
+        </span>
+      )}
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-col text-xs text-2">
+          {!!versions?.length && (
+            <span title={versions.join(', ')}>
+              Submitted{' '}
+              {versions.length === 1
+                ? versions[0].slice(-8)
+                : '· ' + versions.length + ' versions'}
+            </span>
+          )}
+          {latest && (versions?.length !== 1 || latest !== versions[0]) && (
+            <span title={latest}>Latest {latest.slice(-8)}</span>
+          )}
+        </div>
+        {unavailable ? (
+          <div className="flex items-center gap-1 text-xs text-2">
+            {cloud.projectListStatus.value === 'failed'
+              ? 'Could not load projects'
+              : 'Project unavailable'}
+            <ActionButton
+              Element="button"
+              type="button"
+              variant="ghost"
+              iconOnly
+              size="sm"
+              title="Refresh cloud projects"
+              aria-label="Refresh cloud projects"
+              disabled={cloud.projectsLoading.value}
+              onClick={() => void cloud.listProjects().catch(reportRejection)}
+            >
+              <CustomIcon name="refresh" className="h-4 w-4" aria-hidden />
+            </ActionButton>
+          </div>
+        ) : (
+          <ActionButton
+            Element="link"
+            variant="secondary"
+            size="sm"
+            className="no-underline"
+            to={projectWorkspaceHref(
+              { scope: 'project', project: { kind: 'cloud', id } },
+              'manufacture-project'
+            )}
+            state={newWorkspaceTabHistory}
+            title="Open the latest project in a new Manufacture tab"
+          >
+            Open project
+            <CustomIcon
+              name="arrowRight"
+              className="h-4 w-4 -rotate-45"
+              aria-hidden
+            />
+          </ActionButton>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // The current customer endpoint returns JSON fields. Older SDK types describe
 // specs as a string, so only render known scalar fields from an object.
 function specifications(specs: unknown) {
@@ -58,6 +178,17 @@ function specifications(specs: unknown) {
   })
 }
 
+function detailSummary(detail: FactoryCustomerJobDetail): RecentJob {
+  const row = summary(detail.job)
+  const parts = detail.current_version?.submitted_inputs?.parts
+  if (parts?.length && detail.project_id && validate(detail.project_id)) {
+    row.projectId = detail.project_id
+    row.partCount = parts.length
+    row.submitted = submittedModels(parts)
+  }
+  return row
+}
+
 function JobDetail({
   id,
   account,
@@ -67,7 +198,12 @@ function JobDetail({
   account: FactoryAccount
   back: () => void
 }) {
-  const [detail, setDetail] = useState<FactoryCustomerJobDetail>()
+  useSignals()
+  const [loaded, setLoaded] = useState<{
+    detail: FactoryCustomerJobDetail
+    row: RecentJob
+  }>()
+  const { detail, row } = loaded ?? {}
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   useEffect(() => {
@@ -76,9 +212,15 @@ function JobDetail({
     account
       .detail(id, controller.signal)
       .then((result) => {
-        if (controller.signal.aborted) return
-        if (result.job?.id === id) setDetail(result)
-        else setFailed(true)
+        if (controller.signal.aborted || account.lifetime.aborted) return
+        if (result.job?.id !== id) {
+          setFailed(true)
+          return
+        }
+        const row = detailSummary(result)
+        setLoaded({ detail: result, row })
+        if (row.jobVersionId === result.current_version?.id)
+          account.rememberSubmission(row)
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true)
@@ -86,6 +228,51 @@ function JobDetail({
     return () => controller.abort()
   }, [account, id, attempt])
   const version = detail?.current_version
+  const projectId = detail?.project_id
+  const selected = projectId ? version?.submitted_inputs?.parts : undefined
+  const canRevise =
+    !!projectId &&
+    validate(projectId) &&
+    !!selected?.length &&
+    selected.every(
+      (item) => partExtension.test(item.path) && !!item.project_version_id
+    ) &&
+    !!detail &&
+    ['new', 'quoting', 'waiting_on_customer'].includes(detail.job.status)
+  const draft = account.draft.value
+  function revise() {
+    if (
+      !canRevise ||
+      account.lifetime.aborted ||
+      account.pending.peek() ||
+      account.uncertain.peek() ||
+      account.draft.peek() !== draft ||
+      (draft.parts?.length && !draft.receipt)
+    )
+      return
+    const fields: Record<string, string> = {}
+    const parts = selected.map((item): Part => {
+      for (const field of ['material', 'finish', 'quantity', 'notes'] as const)
+        fields[item.path + ':' + field] = String(item[field] ?? '')
+      return {
+        entry: item.path,
+        source: 'Job ' + id,
+        files: [],
+        project: {
+          id: projectId,
+          version: item.project_version_id,
+          root: '',
+          pdfs: [],
+        },
+        drawings: item.supporting_files?.map((d) => ({
+          path: d.path,
+          version: d.project_version_id,
+        })),
+      }
+    })
+    account.draft.value = { parts, fields, jobId: id }
+    back()
+  }
   return (
     <div className={styles.stack}>
       <button
@@ -96,9 +283,53 @@ function JobDetail({
         <CustomIcon name="arrowLeft" className="h-4 w-4" aria-hidden />
         All jobs
       </button>
-      {detail ? (
+      {detail && row ? (
         <>
-          <JobSummary job={summary(detail.job)} />
+          <JobSummary job={row} />
+          <CloudProject job={row} />
+          {selected?.map((item) => (
+            <dl className={styles.summary} key={item.path}>
+              <dt>Part</dt>
+              <dd>{item.path}</dd>
+              <dt>Saved version</dt>
+              <dd>{item.project_version_id}</dd>
+              <dt>Material</dt>
+              <dd>{item.material}</dd>
+              <dt>Finish</dt>
+              <dd>{item.finish}</dd>
+              <dt>Quantity</dt>
+              <dd>{item.quantity}</dd>
+              {item.notes && (
+                <>
+                  <dt>Notes</dt>
+                  <dd>{item.notes}</dd>
+                </>
+              )}
+              {item.supporting_files?.map((d) => (
+                <Fragment key={d.path + d.project_version_id}>
+                  <dt>PDF</dt>
+                  <dd>
+                    {d.path} · {d.project_version_id}
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+          ))}
+          {canRevise &&
+            (draft.parts?.length && !draft.receipt ? (
+              <span>Finish or clear the draft before revising a job.</span>
+            ) : (
+              <ActionButton
+                Element="button"
+                type="button"
+                variant="primary"
+                className="self-start"
+                disabled={account.pending.value || account.uncertain.value}
+                onClick={revise}
+              >
+                Revise job
+              </ActionButton>
+            ))}
           <dl className={styles.summary}>
             <dt>Created</dt>
             <dd>
@@ -108,7 +339,7 @@ function JobDetail({
             <dd>
               <JobDate value={detail.job.updated_at} />
             </dd>
-            {version?.file_names.length ? (
+            {!selected && version?.file_names.length ? (
               <>
                 <dt>Files</dt>
                 <dd>{version.file_names.join(', ')}</dd>
@@ -202,19 +433,21 @@ function History({
               <div role="alert">Could not load jobs. Try refreshing.</div>
             )}
             {jobs.map((job) => (
-              <button
-                key={job.id}
-                type="button"
-                className={styles.job}
-                onClick={() => select(job.id)}
-              >
-                <JobSummary job={job} />
-                {job.updatedAt && (
-                  <span className="text-xs text-2">
-                    Updated <JobDate value={job.updatedAt} />
-                  </span>
-                )}
-              </button>
+              <div key={job.id} className="min-w-0 rounded-md bg-2">
+                <button
+                  type="button"
+                  className={styles.job}
+                  onClick={() => select(job.id)}
+                >
+                  <JobSummary job={job} />
+                  {job.updatedAt && (
+                    <span className="text-xs text-2">
+                      Updated <JobDate value={job.updatedAt} />
+                    </span>
+                  )}
+                </button>
+                <CloudProject job={job} />
+              </div>
             ))}
             {loading ? (
               <span role="status" className="text-2">

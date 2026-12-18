@@ -15,8 +15,8 @@ export function FactoryShortcut({ className }: AppHeaderItemProps) {
     <button
       type="button"
       className={className + ' [-webkit-app-region:no-drag]'}
-      title="Request a Factory quote"
-      aria-label="Request a Factory quote"
+      title="Request a Zoo Manufacturing quote"
+      aria-label="Request a Zoo Manufacturing quote"
       onClick={() =>
         void Promise.resolve(selection.select(target.id)).catch(reportRejection)
       }

@@ -6,7 +6,7 @@ import type {
 } from '@kittycad/lib'
 import { addresses, ApiError, factory } from '@kittycad/lib'
 import { collectApiPages } from '@src/lib/apiPagination'
-import type { Part } from '@src/lib/manufacturing/part'
+import { selectionError, type Part } from '@src/lib/manufacturing/part'
 
 export type Delivery = {
   contact: AddressContact
@@ -14,13 +14,17 @@ export type Delivery = {
   revision_id?: string
 }
 
-export interface Order {
+export interface Line {
   part: Part
   material: string
   finish: string
   quantity: number
   notes: string
-  delivery: Delivery
+}
+export interface Order {
+  lines: Line[]
+  jobId?: string
+  delivery?: Delivery
   expedited: boolean
 }
 
@@ -60,15 +64,18 @@ export async function loadOptions(client: Client): Promise<FactoryOptions> {
 
 export async function loadCatalog(
   client: Client,
-  org: boolean
+  org: boolean,
+  includeDelivery = true
 ): Promise<Catalog> {
   const [options, saved] = await Promise.all([
     loadOptions(client),
-    collectApiPages(
-      org
-        ? addresses.list_org_addresses_pager({ client })
-        : addresses.list_user_addresses_pager({ client })
-    ),
+    includeDelivery
+      ? collectApiPages(
+          org
+            ? addresses.list_org_addresses_pager({ client })
+            : addresses.list_user_addresses_pager({ client })
+        )
+      : [],
   ])
   return {
     ...options,
@@ -76,8 +83,31 @@ export async function loadCatalog(
   }
 }
 
+export function submittedModels(
+  parts: readonly {
+    path: string
+    project_version_id?: string
+    supporting_files?: readonly { project_version_id?: string }[]
+  }[]
+) {
+  const pins = parts.flatMap((p) => [
+    p.project_version_id,
+    ...(p.supporting_files ?? []).map((d) => d.project_version_id),
+  ])
+  return {
+    file: parts.length === 1 ? parts[0].path : undefined,
+    versions: [...new Set(pins.filter((v): v is string => !!v))],
+  }
+}
+
 export type Outcome =
-  | { kind: 'submitted'; id: string; status: string }
+  | {
+      kind: 'submitted'
+      id: string
+      status: string
+      current_version_id?: string
+      submitted?: ReturnType<typeof submittedModels>
+    }
   | { kind: 'rejected'; message: string; revision?: string }
   | { kind: 'uncertain' }
 
@@ -87,21 +117,47 @@ export async function submitJob(
   order: Order,
   signal: AbortSignal
 ): Promise<Outcome> {
-  const { material, finish, quantity, notes, delivery, expedited, part } = order
+  const { lines, delivery, expedited, jobId } = order
+  const projectId = lines[0]?.part.project?.id
   if (
-    !material.trim() ||
-    !finish.trim() ||
-    !Number.isSafeInteger(quantity) ||
-    quantity < 1 ||
-    !completeAddress(delivery) ||
-    !part.files.length
+    !projectId?.trim() ||
+    (!jobId && (!delivery || !completeAddress(delivery))) ||
+    lines.some(
+      ({ part, material, finish, quantity }) =>
+        !part.project?.version?.trim() ||
+        part.project.transferToOrgId ||
+        part.files?.length !== 0 ||
+        !material.trim() ||
+        !finish.trim() ||
+        !Number.isSafeInteger(quantity) ||
+        quantity < 1 ||
+        part.drawings?.some(
+          (drawing) => drawing.pending || !drawing.version?.trim()
+        )
+    ) ||
+    selectionError(
+      lines.map((line) => line.part),
+      !!jobId
+    )
   )
     return {
       kind: 'rejected',
       message: 'Check the part, specifications and delivery address.',
     }
-  let revision = delivery.revision_id
-  if (!revision) {
+  const parts = lines.map(({ part, material, finish, quantity, notes }) => ({
+    path: part.entry,
+    material,
+    finish,
+    quantity,
+    notes,
+    project_version_id: part.project.version,
+    supporting_files: part.drawings?.map((d) => ({
+      path: d.path,
+      project_version_id: d.version,
+    })),
+  }))
+  let revision = delivery?.revision_id
+  if (!jobId && delivery && !revision) {
     const body = {
       contact: delivery.contact,
       postal: { ...delivery.postal, country: 'US' as const },
@@ -121,37 +177,48 @@ export async function submitJob(
       }
     }
   }
-  if (!revision || signal.aborted)
+  if ((!jobId && !revision) || signal.aborted)
     return { kind: 'rejected', message: 'Submission canceled before upload.' }
-  // Match the Factory portal. The SDK uses the name for both the form field
-  // and filename, which preserves project-relative paths for KCL imports.
   const body = new Blob(
     [
       JSON.stringify({
-        fields: { material, finish, quantity, notes },
-        shipping_address_revision_id: revision,
-        is_expedited: expedited,
+        project_id: projectId,
+        parts,
+        ...(!jobId
+          ? {
+              fields: {},
+              shipping_address_revision_id: revision,
+              is_expedited: expedited,
+            }
+          : {}),
       }),
     ],
     { type: 'application/json' }
   )
+  const upload = [{ name: 'body', data: body }]
   try {
-    const result = await factory.create_user_factory_job({
-      client,
-      files: [
-        { name: 'body', data: body },
-        ...part.files.map(({ path, data }) => ({
-          name: path,
-          data: new File([data], path),
-        })),
-      ],
-    })
+    const result = await (jobId
+      ? (org
+          ? factory.create_org_factory_job_version
+          : factory.create_user_factory_job_version)({
+          client,
+          job_id: jobId,
+          files: upload,
+        })
+      : factory.create_user_factory_job({ client, files: upload }))
     if (
       typeof result?.id === 'string' &&
       result.id &&
+      (!jobId || result.id === jobId) &&
       typeof result.status === 'string'
     )
-      return { kind: 'submitted', id: result.id, status: result.status }
+      return {
+        kind: 'submitted',
+        id: result.id,
+        status: result.status,
+        current_version_id: result.current_version_id,
+        submitted: submittedModels(parts),
+      }
   } catch (error) {
     if (
       error instanceof ApiError &&

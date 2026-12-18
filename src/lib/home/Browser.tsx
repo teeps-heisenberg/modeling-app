@@ -53,7 +53,7 @@ export function EmptyViewer({ libraries }: GlobalAreaProps) {
         <>
           {file && <strong className="break-all text-default">{file}</strong>}
           {file && /\.ste?p$/i.test(file)
-            ? 'STEP files can be quoted without a preview.'
+            ? 'STEP previews are unavailable here.'
             : 'Select a KCL file to preview the model.'}
         </>
       )}

@@ -1,33 +1,71 @@
-import { readFileSync } from 'node:fs'
+import { posix } from '@chainner/node-path'
+import noopfs from '@src/lib/fs-zds/noopfs'
+import { createCloudProjectsServices } from '@src/lib/cloudProjects/service'
+import type * as CloudApi from '@src/lib/cloudProjects/runtime/api'
+import { foreignImportMessage, type Part } from '@src/lib/manufacturing/part'
 import { appHeaderEndItemsFacet } from '@src/lib/appHeader/registry/contract'
 import { WorkspaceSelectionContext } from '@src/lib/workspaces/WorkspacePicker'
+import {
+  cloudStorageService,
+  type CloudStorageService,
+} from '@src/lib/cloudProjects/registry/contract'
 import { Client } from '@kittycad/lib'
 import { signal } from '@preact/signals-core'
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react'
 import { contribute, provide, Registry, slot } from 'plankton'
-import { afterEach, expect, it, vi } from 'vitest'
-import { MemoryRouter } from 'react-router-dom'
+import { onTestFinished, afterEach, expect, it, vi } from 'vitest'
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  RouterProvider,
+} from 'react-router-dom'
 import { createFactoryAccount } from '@src/lib/manufacturing/account'
+import { savedPart } from '@src/lib/manufacturing/project'
+import {
+  projectSessionService,
+  type ProjectSessionService,
+} from '@src/lib/projectSession/next/contract'
 import { libraryProjectWorkspaceFacet } from '@src/lib/home/registry/contract'
-import { recentProjectHref } from '@src/lib/workspaces/tabs'
-import { RecentJobs } from '@src/lib/manufacturing/RecentJobs'
+import { createTabActions } from '@src/lib/workspaces/tabActions'
+import {
+  createWorkspaceTabs,
+  recentProjectHref,
+} from '@src/lib/workspaces/tabs'
+import { apiProjectLibraries } from '@src/lib/cloudProjects/apiProjectLibraries'
+import { projectLibraryTypesFacet } from '@src/registry/contracts/projectLibraries'
 import { ManufacturingArea } from '@src/lib/designAreas/DesignAreas'
-import { GlobalFactoryArea } from '@src/lib/manufacturing/FactoryArea'
-import manufacture from '@src/lib/manufacturing/registry'
 import { workspaceGuide } from '@src/lib/assemblyInstructions/registry/workspaceGuide'
+import { area } from '@src/lib/workspaces/presets'
+import { RecentJobs } from '@src/lib/manufacturing/RecentJobs'
+import editors from '@src/lib/editors/registry'
+import {
+  editorCapabilityFacet,
+  editorsService,
+} from '@src/lib/editors/registry/contract'
+import { editorSaveService } from '@src/lib/save/registry/contract'
+import { createEditorSave } from '@src/lib/save/save'
+import { presentation, requireSuccess } from '@src/lib/editors/testViews'
+import { createProjectSessionService } from '@src/lib/projectSession/next/session'
+import {
+  ProjectFactoryArea,
+  GlobalFactoryArea,
+} from '@src/lib/manufacturing/FactoryArea'
+import manufacture from '@src/lib/manufacturing/registry'
 import { factoryService } from '@src/lib/manufacturing/registry/contract'
 import {
   navigationFacet,
   workspaceDefinitionsFacet,
   workspaceAreasFacet,
+  workspaceTabsService,
 } from '@src/lib/workspaces/registry/contract'
-import { area } from '@src/lib/workspaces/presets'
 import { resolveWorkspace } from '@src/lib/workspaces/matching'
 import {
   createArrangement,
@@ -39,8 +77,29 @@ import {
 import { routerService } from '@src/registry/contracts/router'
 import { createRouterRegistryService } from '@src/registry/extensions/router'
 
+const { checkBodies } = vi.hoisted(() => ({
+  checkBodies: vi.fn(async (): Promise<Error | undefined> => undefined),
+}))
+vi.mock('@src/lib/manufacturing/bodyCheck', () => ({ checkBodies }))
+
+const { collectFiles, uploadProject, listCloudProjects } = vi.hoisted(() => ({
+  listCloudProjects: vi.fn(),
+  collectFiles: vi.fn(),
+  uploadProject: vi.fn(),
+}))
+vi.mock('@src/lib/projectSession/projectFiles', () => ({
+  collectProjectFilesForUpload: collectFiles,
+}))
+vi.mock('@src/lib/cloudProjects/runtime/api', async (original) => ({
+  ...(await original<typeof CloudApi>()),
+  createRemoteProject: uploadProject,
+  listRemoteProjects: listCloudProjects,
+}))
 let registry: Registry
 vi.mock('@src/lib/boot', () => ({ useApp: () => ({ registry }) }))
+vi.mock('@src/lib/fs-zds', async () => ({
+  default: (await import('node:path')).posix,
+}))
 vi.mock('@src/lib/wasm_lib_wrapper', () => ({}))
 vi.mock('@src/lib/kcClient', () => ({
   createKCClient: (token: string) =>
@@ -282,117 +341,47 @@ it('upgrades the previous Manufacture layout once without resetting custom arran
   expect(restore(viewer)).toEqual(viewer)
 })
 
-it('keeps job details when replacing the captured part in step 1', async () => {
-  registry = new Registry()
-  const account = createFactoryAccount('test', false, 'Personal')
-  vi.spyOn(account, 'catalog').mockResolvedValue({
-    materials: ['Aluminum'],
-    finishes: ['Anodized'],
-    addresses: [],
-  })
-  account.draft.value = {
-    part: {
-      entry: 'bracket.kcl',
-      source: 'Fixture',
-      capturedAt: new Date(),
-      files: [
-        { path: 'main.kcl', data: new Blob(['model']) },
-        { path: 'pin.step', data: new Blob(['import']) },
-      ],
-    },
-    fields: { quantity: '3' },
-  }
-  await registry.configure([
-    provide(factoryService, signal({ account, generation: 1 })),
-  ])
-  render(<GlobalFactoryArea />)
-  expect(await screen.findByLabelText('Quantity')).toHaveValue(3)
-  expect(screen.getByText('Read-only')).toBeVisible()
-  expect(screen.getByText('bracket.kcl (sent as main.kcl)')).toBeVisible()
-  expect(screen.getByText('pin.step')).toBeVisible()
-  fireEvent.change(screen.getByLabelText('Recipient'), {
-    target: { value: 'Sam' },
-  })
-  fireEvent.change(screen.getByLabelText('Notes (optional)'), {
-    target: { value: 'Deburr edges' },
-  })
-  fireEvent.click(screen.getByLabelText('Request expedited shipping'))
-  fireEvent.click(screen.getByRole('button', { name: 'Change part in step 1' }))
-  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
-    /1\s*Part/
-  )
-  expect(screen.getByRole('button', { name: 'Choose file' })).toBeVisible()
-  expect(account.draft.peek().part).toBeUndefined()
-  fireEvent.change(screen.getByLabelText('Part file'), {
-    target: { files: [new File(['replacement'], 'replacement.step')] },
-  })
-  expect(await screen.findByText('replacement.step')).toBeVisible()
-  expect(screen.queryByText('pin.step')).toBeNull()
-  expect(await screen.findByLabelText('Quantity')).toHaveValue(3)
-  expect(screen.getByLabelText('Recipient')).toHaveValue('Sam')
-  expect(screen.getByLabelText('Notes (optional)')).toHaveValue('Deburr edges')
-  expect(screen.getByLabelText('Request expedited shipping')).toBeChecked()
-  account.dispose()
-})
-
-it('handles a dropped STEP assembly, reviews and edits the draft locally, and writes only after explicit confirmation', async () => {
+it('separates a selected local project model from imported KCL helpers', async () => {
   registry = new Registry()
   const account = createFactoryAccount('test', false, 'Personal')
   await registry.configure([
     provide(factoryService, signal({ account, generation: 1 })),
     provide(routerService, createRouterRegistryService()),
   ])
-  const request = vi
-    .fn<typeof fetch>()
-    .mockImplementation(async (input, init) => {
-      const path = new URL(String(input)).pathname
-      if (path.endsWith('/materials'))
-        return Response.json({ items: [{ name: 'Aluminum' }] })
-      if (path.endsWith('/finishes'))
-        return Response.json({ items: [{ name: 'Anodized' }] })
-      if (path === '/user/addresses' && init?.method === 'POST')
-        return Response.json(
-          { id: 'card', revision_id: 'revision' },
-          { status: 201 }
-        )
-      if (path === '/user/addresses') return Response.json({ items: [] })
-      if (path === '/user/factory/jobs' && init?.method === 'POST')
-        return Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
-      return new Response(null, { status: 404 })
-    })
-  vi.stubGlobal('fetch', request)
-  const show = () =>
-    render(
-      <MemoryRouter>
-        <GlobalFactoryArea />
-      </MemoryRouter>
-    )
-  const initial = show()
-  const progress = within(screen.getByRole('list', { name: 'Job progress' }))
-  const steps = progress.getAllByRole('listitem')
-  expect(steps).toHaveLength(3)
-  expect(steps[0]).toHaveTextContent(/1\s*Part/)
-  expect(steps[1]).toHaveTextContent(/2\s*Details/)
-  expect(steps[2]).toHaveTextContent(/3\s*Review/)
-  const currentStep = () => screen.getByRole('listitem', { current: 'step' })
-  expect(currentStep()).toBe(steps[0])
-  const drop = (files: File[]) =>
-    fireEvent.drop(screen.getByText('Drop a part or assembly here'), {
-      dataTransfer: { files },
-    })
-  const assembly = readFileSync(
-    'rust/kcl-lib/tests/kcl_samples/multi-axis-robot/exported_step.step',
-    'utf8'
+  const part = {
+    entry: 'arm.kcl',
+    project: { root: '/Assembly', pdfs: [] },
+    source: 'Assembly',
+    files: ['arm.kcl', 'arm-shape.kcl', 'parameters.kcl', 'random.kcl'].map(
+      (path) => ({ path, data: new Blob([path]) })
+    ),
+  }
+  account.draft.value = { parts: [part] }
+  vi.spyOn(account, 'catalog').mockResolvedValue({
+    materials: ['Steel'],
+    finishes: ['Plain'],
+    addresses: [],
+  })
+  render(<GlobalFactoryArea />)
+  await screen.findByText('Submit')
+  expect(screen.getByRole('heading', { name: 'Selected part' })).toBeVisible()
+  expect(screen.getByText('Read-only')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Specifications' })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Change part in step 1' })
+  ).toBeVisible()
+  const dependencies = within(
+    screen.getByRole('list', { name: 'Dependencies of arm.kcl' })
   )
-  const file = new File([assembly], 'robot.STP')
-  drop([file, file])
-  expect(await screen.findByRole('alert')).toHaveTextContent('one model file')
-  drop([new File(['test'], 'wrong.txt')])
-  expect(await screen.findByText(/Choose a STEP/)).toBeVisible()
-  drop([file])
-  expect(await screen.findByText('robot.STP')).toBeVisible()
-  expect(currentStep()).toBe(steps[1])
-  await screen.findByText('Review job')
+  expect(dependencies.getAllByRole('listitem')).toHaveLength(3)
+  expect(dependencies.queryByText('arm.kcl')).toBeNull()
+  for (const path of ['arm-shape.kcl', 'parameters.kcl', 'random.kcl'])
+    expect(dependencies.getByText(path)).toBeVisible()
+  expect(screen.getAllByLabelText('Quantity')).toHaveLength(1)
+  account.dispose()
+})
+
+function fillFactoryDetails() {
   for (const [name, value] of Object.entries({
     Material: 'Aluminum',
     Finish: 'Anodized',
@@ -404,45 +393,933 @@ it('handles a dropped STEP assembly, reviews and edits the draft locally, and wr
     State: 'CA',
     ZIP: '90001',
   })) {
-    fireEvent.change(screen.getByLabelText(name), { target: { value } })
+    for (const field of screen.getAllByLabelText(name))
+      fireEvent.change(field, { target: { value } })
   }
+}
+
+async function projectQuote(projects?: ProjectSessionService) {
+  registry = new Registry()
+  const account = createFactoryAccount('test', false, 'Personal')
+  onTestFinished(() => account.dispose())
+  await registry.configure([
+    ...(projects ? [editors, provide(projectSessionService, projects)] : []),
+    provide(factoryService, signal({ account, generation: 1 })),
+    provide(routerService, createRouterRegistryService()),
+  ])
+  vi.spyOn(account, 'catalog').mockResolvedValue({
+    materials: ['Aluminum'],
+    finishes: ['Anodized'],
+    addresses: [],
+  })
+  return account
+}
+
+function cloudPart(entry: string): Part {
+  return {
+    entry,
+    source: 'Assembly',
+    files: [],
+    project: {
+      id: cloudProjectId,
+      root: '/Assembly',
+      version: 'save',
+      pdfs: ['detail:rev2.pdf'],
+    },
+  }
+}
+
+function openAssembly(projects: ProjectSessionService) {
+  const root = '/Assembly'
+  const opening = projects.openProject({
+    contents: {
+      name: 'Assembly',
+      path: root,
+      children: ['pin.kcl', 'pin.step'].map((name) => ({
+        name,
+        path: root + '/' + name,
+        children: null,
+      })),
+    },
+    metadata: { title: 'Assembly', readWriteAccess: true },
+    storage: { type: 'cloud', projectId: cloudProjectId },
+  })
+  const service = registry.required(editorsService)
+  return (name: string) => {
+    const editor = requireSuccess(service.openEditor(root + '/' + name, ''))
+    return (
+      <ProjectFactoryArea
+        opening={opening}
+        active={presentation(service, editor)}
+      />
+    )
+  }
+}
+
+it('keeps job details when replacing a saved KCL part in step 1', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const account = await projectQuote(projects)
+  account.draft.value = { parts: [cloudPart('bracket.kcl')] }
+  const area = openAssembly(projects)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        id: cloudProjectId,
+        title: 'Assembly',
+        revision: 'save',
+        access: { scope: 'personal', can_edit: true },
+        files: [
+          {
+            relative_path: 'pin.kcl',
+            file_role: 'project_file',
+            byte_size: 27,
+          },
+        ],
+      })
+    )
+  )
+  render(area('pin.kcl'))
+  await screen.findByLabelText('Quantity')
+  fillFactoryDetails()
+  fireEvent.change(screen.getByLabelText('Notes (optional)'), {
+    target: { value: 'Deburr edges' },
+  })
+  fireEvent.click(screen.getByLabelText('Request expedited shipping'))
+  fireEvent.click(screen.getByRole('button', { name: 'Change part in step 1' }))
+  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
+    /1\s*Part/
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Use this model' }))
+  expect(await screen.findByText('27 bytes')).toBeVisible()
+  expect(screen.getByText('pin.kcl')).toBeVisible()
+  expect(screen.queryByText('bracket.kcl')).toBeNull()
+  expect(await screen.findByLabelText('Quantity')).toHaveValue(3)
+  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  expect(screen.getByLabelText('Notes (optional)')).toHaveValue('Deburr edges')
+  expect(screen.getByLabelText('Request expedited shipping')).toBeChecked()
+})
+
+it('sends file uploads to the portal and never starts an upload from a drop', async () => {
+  const account = await projectQuote()
+  const view = render(<GlobalFactoryArea />)
+  const portal = screen.getByRole('link', {
+    name: 'Zoo Manufacturing web portal',
+  })
+  expect(portal.getAttribute('href')).toMatch(/\/manufacturing\/portal$/)
+  expect(screen.queryByText('Choose file')).toBeNull()
+  expect(view.container.querySelector('input[type="file"]')).toBeNull()
+  for (const name of ['plate.step', 'pin.STP', 'main.kcl']) {
+    fireEvent.drop(portal, {
+      dataTransfer: { files: [new File(['model'], name)] },
+    })
+    expect(account.draft.peek().parts).toBeUndefined()
+  }
+  expect(screen.queryByText('Review job')).toBeNull()
+})
+
+it.each(['raw KCL', 'project STEP', 'reviewed upload'])(
+  'stops a stale %s draft before the form or any write',
+  async (kind) => {
+    const account = await projectQuote()
+    const valid = cloudPart('valid.kcl')
+    const stale = cloudPart(kind === 'raw KCL' ? 'loose.kcl' : 'plate.step')
+    if (kind !== 'project STEP') {
+      Reflect.deleteProperty(stale, 'project')
+      stale.files = [{ path: stale.entry, data: new Blob(['raw']) }]
+    }
+    const submit = vi.spyOn(account, 'submit')
+    const order =
+      kind === 'reviewed upload'
+        ? {
+            lines: [
+              {
+                part: stale,
+                material: 'Steel',
+                finish: 'Plain',
+                quantity: 1,
+                notes: '',
+              },
+            ],
+            expedited: false,
+          }
+        : undefined
+    account.draft.value = { parts: order ? [valid] : [stale], order }
+    render(<GlobalFactoryArea />)
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent(/KCL/)
+    expect(
+      within(alert).getByRole('link', { name: 'Zoo Manufacturing web portal' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: /submit|review job/i })
+    ).toBeNull()
+    expect(account.catalog).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+    fireEvent.click(
+      within(alert).getByRole('button', { name: 'Discard draft' })
+    )
+    expect(account.draft.peek()).toEqual({})
+  }
+)
+
+it('preserves edits and sends only saved cloud references and PDFs after confirmation', async () => {
+  const account = await projectQuote()
+  const request = vi.fn<typeof fetch>(async (input) =>
+    new URL(String(input)).pathname === '/user/addresses'
+      ? Response.json(
+          { id: 'card', revision_id: 'saved-address' },
+          { status: 201 }
+        )
+      : Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
+  )
+  vi.stubGlobal('fetch', request)
+  account.draft.value = { parts: [cloudPart('arm.kcl'), cloudPart('pin.kcl')] }
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole('button', { name }))
+  const back = render(<GlobalFactoryArea />)
+  await screen.findByText('Review job')
+  expect(screen.queryByText('Submit')).toBeNull()
+  expect(screen.queryByLabelText('Supporting PDFs')).toBeNull()
+  fillFactoryDetails()
+  fireEvent.change(screen.getAllByLabelText('Quantity')[1], {
+    target: { value: '7' },
+  })
+  fireEvent.change(screen.getAllByLabelText('Supporting PDF')[0], {
+    target: { value: 'detail:rev2.pdf' },
+  })
+  back.unmount()
+  render(<GlobalFactoryArea />)
+  expect((await screen.findAllByLabelText('Quantity'))[1]).toHaveValue(7)
+  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+  onTestFinished(() => scroll.mockRestore())
+  checkBodies.mockResolvedValueOnce(new Error(foreignImportMessage))
+  click('Review job')
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent(foreignImportMessage)
+  expect(
+    within(alert).getByRole('link', { name: 'Zoo Manufacturing web portal' })
+  ).toBeVisible()
+  expect(scroll.mock.contexts).toContain(alert)
+  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  click('Review job')
+  await screen.findByText('Confirm and submit')
+  click('Edit details')
+  expect(screen.getAllByLabelText('Quantity')[0]).toHaveValue(3)
+  click('Review job')
+  await screen.findByText('Confirm and submit')
+  expect(request).not.toHaveBeenCalled()
+  click('Confirm and submit')
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(request).toHaveBeenCalledTimes(2)
+  const payload = request.mock.calls[1][1]?.body
+  if (!(payload instanceof FormData)) throw new Error('Expected form data')
+  expect([...payload.keys()]).toEqual(['body'])
+  expect(await submittedParts([request.mock.calls[1]])).toMatchObject({
+    project_id: cloudProjectId,
+    parts: [
+      {
+        path: 'arm.kcl',
+        project_version_id: 'save',
+        quantity: 3,
+        supporting_files: [
+          { path: 'detail:rev2.pdf', project_version_id: 'save' },
+        ],
+      },
+      { path: 'pin.kcl', project_version_id: 'save', quantity: 7 },
+    ],
+  })
+})
+
+it('requires a new job to use a drawing from the selected saved version', async () => {
+  const account = await projectQuote()
+  const part = cloudPart('arm.kcl')
+  part.drawings = [{ path: 'detail:rev2.pdf', version: 'older', pending: true }]
+  account.draft.value = { parts: [part] }
+  render(<GlobalFactoryArea />)
+  await screen.findByText('Review job')
+  fillFactoryDetails()
+  const confirm = screen.getByRole('button', { name: 'Review job' })
+  expect(confirm).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Keep' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+  fireEvent.change(screen.getByLabelText('Replacement PDF'), {
+    target: { value: 'detail:rev2.pdf' },
+  })
+  expect(confirm).toBeEnabled()
+  expect(account.draft.peek().parts?.[0].drawings).toEqual([
+    { path: 'detail:rev2.pdf', version: 'save' },
+  ])
+})
+
+const cloudProjectId = '75869391-7e44-41a5-9064-16cfb0d6147a'
+
+async function prepareProjectSubmission({
+  multiple = false,
+  local = false,
+} = {}) {
+  registry = new Registry()
+  const org = { id: 'workshop', name: 'Prototype Workshop' }
+  const account = createFactoryAccount('test', true, org.name, org.id)
+  const root = '/Assembly'
+  const id = cloudProjectId
+  const revision = 'reviewed-save'
+  const copyRevision = 'copied-save'
+  const entries = ['plate.kcl', 'pin.kcl']
+  const drawing = 'plate.pdf'
+  const library = { id: 'shared', name: 'Shared Projects', org_id: org.id }
+  const libraries = [
+    library,
+    { id: 'own', name: 'Personal', org_id: undefined },
+    { id: 'other', name: 'Another org', org_id: 'other' },
+    { id: 'portal', name: 'Portal', org_id: org.id, source: 'factory_portal' },
+  ]
+  if (multiple) libraries.push({ id: 'tools', name: 'Tooling', org_id: org.id })
+  const personal = {
+    id,
+    title: 'Assembly',
+    revision,
+    metadata_revision: 'personal-metadata',
+    library_id: undefined as string | undefined,
+    access: {
+      scope: 'personal',
+      can_edit: true,
+      can_manage_organization: true,
+    },
+    files: [...entries, drawing, 'unselected.kcl'].map((relative_path) => ({
+      relative_path,
+      byte_size: 24,
+      file_role: 'project_file',
+    })),
+  }
+  const moved = {
+    ...personal,
+    metadata_revision: 'moved-metadata',
+    access: {
+      ...personal.access,
+      scope: 'organization',
+      organization_id: org.id,
+    },
+  }
+  let project = personal
+  const transferProjectToOrganization = vi.fn(async () => {
+    project = moved
+    return moved
+  })
+  const changeProjectLibrary = vi.fn(
+    async (_id: string, libraryId: string, _revision: string) => {
+      project = {
+        ...project,
+        library_id: libraryId,
+        metadata_revision: 'assigned',
+      }
+    }
+  )
+  const router = createRouterRegistryService()
+  const navigate = vi.fn()
+  router.setNavigate(navigate)
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const opening = projects.openProject({
+    contents: { name: 'Assembly', path: root, children: [] },
+    metadata: { title: 'Assembly', readWriteAccess: true },
+    storage: local ? undefined : { type: 'cloud', projectId: id },
+  })
+  const saving = createEditorSave(() => [])
+  const store = createWorkspaceTabs()
+  const tabs = {
+    ...store,
+    ...createTabActions(
+      store,
+      () => router,
+      () => registry.optional(editorsService),
+      () => saving.service
+    ),
+  }
+  tabs.visitProject(
+    {
+      scope: 'project',
+      project: local ? { kind: 'local', path: root } : { kind: 'cloud', id },
+    },
+    opening,
+    projects.retain,
+    'manufacture-project'
+  )
+  onTestFinished(() => {
+    tabs.dispose()
+    projects.closeProject()
+    saving.dispose()
+  })
+  await registry.configure([
+    editors,
+    provide(editorSaveService, saving.service),
+    contribute(editorCapabilityFacet, () => ({
+      id: 'test-save',
+      matches: '*' as const,
+      setup: saving.setup,
+    })),
+    provide(factoryService, signal({ account, generation: 1 })),
+    provide(routerService, router),
+    provide(workspaceTabsService, tabs),
+    provide(projectSessionService, projects),
+    provide(cloudStorageService, {
+      pathFor: (projectId: string) => '/cloud/' + projectId,
+      transferProjectToOrganization,
+      changeProjectLibrary,
+      listProjects: vi.fn(async () => [project]),
+    } as unknown as CloudStorageService),
+  ])
+  const createJob = vi.fn(async () =>
+    Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
+  )
+  const request = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/user/org') return Response.json(org)
+      if (path === '/user/project-libraries')
+        return Response.json({ items: libraries })
+      if (path === '/user/projects/' + id) return Response.json(project)
+      if (path.endsWith('/materials'))
+        return Response.json({ items: [{ name: 'Aluminum' }] })
+      if (path.endsWith('/finishes'))
+        return Response.json({ items: [{ name: 'Anodized' }] })
+      if (path === '/org/addresses' && init?.method === 'POST')
+        return Response.json(
+          { id: 'card', revision_id: 'address-revision' },
+          { status: 201 }
+        )
+      if (path === '/org/addresses') return Response.json({ items: [] })
+      if (path === '/user/factory/jobs' && init?.method === 'POST')
+        return createJob()
+      return new Response(null, { status: 404 })
+    })
+  vi.stubGlobal('fetch', request)
+  const client = account.clientFor(account.lifetime)
+  collectFiles.mockReset()
+  uploadProject.mockReset()
+  if (local) {
+    collectFiles.mockResolvedValue(
+      personal.files.map(({ relative_path }) => ({
+        relativePath: relative_path,
+        data: new TextEncoder().encode(relative_path),
+      }))
+    )
+    uploadProject.mockResolvedValue({
+      ...moved,
+      id: 'copy',
+      revision: copyRevision,
+      library_id: 'shared',
+    })
+  }
+  const parts = await Promise.all(
+    entries.map(async (entry): Promise<Part> => {
+      if (local)
+        return {
+          source: personal.title,
+          entry,
+          files: [{ path: entry, data: new Blob([entry]) }],
+          project: { root, pdfs: [drawing] },
+          drawings: entry === 'plate.kcl' ? [{ path: drawing }] : undefined,
+        }
+      const part = await savedPart(
+        client,
+        account.orgId,
+        id,
+        root,
+        entry,
+        false
+      )
+      if (part instanceof Error) throw part
+      if (entry === 'plate.kcl')
+        part.drawings = [{ path: drawing, version: revision }]
+      return part
+    })
+  )
+  account.draft.value = { parts, projectRoot: root }
+  render(
+    <MemoryRouter>
+      <GlobalFactoryArea />
+    </MemoryRouter>
+  )
+  await screen.findByRole('button', { name: 'Submit' })
+  fillFactoryDetails()
+  const draft = account.draft.peek()
+  onTestFinished(() => account.dispose())
+
+  const dialogName = local
+    ? 'Save to Zoo Cloud to request a quote'
+    : 'Move project to request a quote'
+  const actionName = local ? 'Save and submit' : 'Move and submit'
   const click = (name: string) =>
     fireEvent.click(screen.getByRole('button', { name }))
   const writes = () =>
     request.mock.calls.filter(([, init]) => init?.method === 'POST')
-  initial.unmount()
-  const back = show()
-  expect(await screen.findByLabelText('Quantity')).toHaveValue(3)
-  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
-  click('Review job')
-  expect(await screen.findByText('Confirm and submit')).toBeVisible()
-  expect(currentStep()).toHaveTextContent(/3\s*Review/)
-  expect(
-    screen.queryByRole('button', { name: 'Change part in step 1' })
-  ).toBeNull()
-  back.unmount()
-  show()
-  expect(await screen.findByText('Confirm and submit')).toBeVisible()
-  await screen.findByText('Review job')
-  click('Edit details')
-  expect(currentStep()).toHaveTextContent(/2\s*Details/)
-  expect(screen.getByLabelText('Quantity')).toHaveValue(3)
-  click('Review job')
+  const jobs = () =>
+    writes().filter(([input]) =>
+      new URL(String(input)).pathname.endsWith('/factory/jobs')
+    )
+  const openDialog = () => {
+    click('Submit')
+    return screen.findByRole('dialog', { name: dialogName })
+  }
+  async function approve() {
+    const dialog =
+      screen.queryByRole('dialog', { name: dialogName }) ?? (await openDialog())
+    const button = within(dialog).getByRole('button', { name: actionName })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+  }
+  const dialog = await openDialog()
+  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  expect(account.draft.peek()).toBe(draft)
+  expect(transferProjectToOrganization).not.toHaveBeenCalled()
+  expect(changeProjectLibrary).not.toHaveBeenCalled()
+  expect(uploadProject).not.toHaveBeenCalled()
   expect(writes()).toHaveLength(0)
-  click('Confirm and submit')
-  expect(await screen.findByText('Quote requested')).toBeVisible()
-  expect(writes()).toHaveLength(2)
-  expect(account.jobs.value[0]).toMatchObject({
-    title: 'robot.STP',
-    id: 'job-5',
-  })
+  return {
+    account,
+    approve,
+    createJob,
+    dialog,
+    draft,
+    navigate,
+    tabs,
+    writes,
+    jobs,
+    transferProjectToOrganization,
+    changeProjectLibrary,
+    library,
+    closeProject: projects.closeProject,
+    org,
+    personal,
+    moved,
+    copyRevision,
+  }
+}
+
+async function submittedParts(
+  jobs: ReadonlyArray<readonly [unknown, RequestInit?]>
+): Promise<unknown> {
+  expect(jobs).toHaveLength(1)
+  const data = jobs[0][1]?.body
+  if (!(data instanceof FormData))
+    throw new Error('Expected a manufacturing job payload')
+  const body = data.get('body')
+  if (!(body instanceof Blob))
+    throw new Error('Expected manufacturing job details')
+  return JSON.parse(await body.text())
+}
+
+it('explains and confirms a local copy, then requests one quote on its saved version before opening the cloud project', async () => {
+  const {
+    account,
+    approve,
+    createJob,
+    dialog,
+    draft,
+    copyRevision,
+    tabs,
+    navigate,
+    writes,
+    jobs,
+  } = await prepareProjectSubmission({ local: true })
+  expect(dialog).toHaveTextContent(
+    /saved version in a cloud library owned by Prototype Workshop/
+  )
+  expect(dialog).toHaveTextContent(/All 4 project files will be copied/)
+  expect(dialog).toHaveTextContent(/local files will stay on this computer/i)
+  expect(dialog).toHaveTextContent(
+    /edit the cloud project and submit a revision/i
+  )
+  expect(dialog).toHaveTextContent(/requesting a quote, not placing an order/)
   expect(
-    screen
-      .getAllByRole('link', { name: 'View job in Factory' })[0]
-      .getAttribute('href')
-  ).toContain('job=job-5')
-  account.dispose()
+    within(dialog).getByRole('combobox', { name: 'Organization library' })
+  ).toHaveDisplayValue('Shared Projects')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  expect(account.draft.peek()).toBe(draft)
+  expect(uploadProject).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(0)
+  const response = Promise.withResolvers<Response>()
+  createJob.mockImplementationOnce(() => response.promise)
+  await approve()
+  await waitFor(() => expect(jobs()).toHaveLength(1))
+  expect(navigate).not.toHaveBeenCalled()
+  response.resolve(
+    Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
+  )
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  await waitFor(() =>
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(
+      '/project/copy?workspace=manufacture-project',
+      { state: { workspaceTabId: tabs.activeId.peek(), replaceProject: true } }
+    )
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Confirm and submit' })
+  ).toBeNull()
+  expect(writes()).toHaveLength(2)
+  expect(uploadProject).toHaveBeenCalledTimes(1)
+  expect(uploadProject.mock.calls[0][2]).toEqual(
+    expect.arrayContaining(
+      ['plate.kcl', 'pin.kcl', 'plate.pdf', 'unselected.kcl'].map(
+        (relativePath) => expect.objectContaining({ relativePath })
+      )
+    )
+  )
+  expect(uploadProject.mock.calls[0][3]).toEqual({ libraryId: 'shared' })
+  expect(await submittedParts(jobs())).toMatchObject({
+    project_id: 'copy',
+    parts: [
+      {
+        path: 'plate.kcl',
+        project_version_id: copyRevision,
+        supporting_files: [
+          { path: 'plate.pdf', project_version_id: copyRevision },
+        ],
+      },
+      { path: 'pin.kcl', project_version_id: copyRevision },
+    ],
+  })
 })
+
+it('keeps edits in the local tab when the model changes while the job is being submitted', async () => {
+  const { approve, createJob, jobs, navigate } = await prepareProjectSubmission(
+    { local: true }
+  )
+  const editor = requireSuccess(
+    registry
+      .required(editorsService)
+      .openEditor('/Assembly/plate.kcl', 'original')
+  )
+  const response = Promise.withResolvers<Response>()
+  createJob.mockImplementationOnce(() => response.promise)
+  await approve()
+  await waitFor(() => expect(jobs()).toHaveLength(1))
+  editor.dispatch({ changes: { from: 0, to: 8, insert: 'edited' } })
+  response.resolve(
+    Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
+  )
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(editor.contents.peek()).toBe('edited')
+  expect(navigate).not.toHaveBeenCalled()
+  expect(uploadProject).toHaveBeenCalledTimes(1)
+})
+
+it('requires a decision on a retained drawing before moving a project', async () => {
+  const {
+    account,
+    dialog,
+    draft,
+    approve,
+    transferProjectToOrganization,
+    writes,
+  } = await prepareProjectSubmission()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  act(() => {
+    account.draft.value = {
+      ...draft,
+      parts: draft.parts?.map((part) => ({
+        ...part,
+        drawings: part.drawings?.map((file) => ({ ...file, pending: true })),
+      })),
+    }
+  })
+  expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(transferProjectToOrganization).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(0)
+  await approve()
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(transferProjectToOrganization).toHaveBeenCalledTimes(1)
+})
+
+it('requires fresh consent if a saved file changes before saving a local project', async () => {
+  const { approve, dialog, personal, writes } = await prepareProjectSubmission({
+    local: true,
+  })
+  collectFiles.mockResolvedValueOnce(
+    personal.files.map(({ relative_path }) => ({
+      relativePath: relative_path,
+      data: new TextEncoder().encode(
+        relative_path === 'unselected.kcl' ? 'changed' : relative_path
+      ),
+    }))
+  )
+  await approve()
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    'Saved files changed'
+  )
+  expect(uploadProject).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(0)
+})
+
+it('explains the ownership change and lets the user cancel before moving the project and requesting one quote', async () => {
+  const {
+    account,
+    approve,
+    dialog,
+    draft,
+    jobs,
+    writes,
+    transferProjectToOrganization,
+    changeProjectLibrary,
+    personal: { id, revision },
+  } = await prepareProjectSubmission()
+  expect(dialog).toHaveTextContent(
+    /saved version in a cloud library owned by Prototype Workshop/
+  )
+  expect(dialog).toHaveTextContent(
+    /Prototype Workshop will own the entire project, including all 4 files and all saved versions/
+  )
+  expect(dialog).toHaveTextContent(/No copy will remain in Personal Cloud/)
+  expect(dialog).toHaveTextContent(
+    /linked to a manufacturing job.*move it back/
+  )
+  expect(dialog).toHaveTextContent(/requesting a quote, not placing an order/)
+  expect(
+    within(dialog).getByRole('combobox', { name: 'Organization library' })
+  ).toHaveDisplayValue('Shared Projects')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  expect(account.draft.peek()).toBe(draft)
+  expect(transferProjectToOrganization).not.toHaveBeenCalled()
+  expect(changeProjectLibrary).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(0)
+
+  await approve()
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Confirm and submit' })
+  ).toBeNull()
+  expect(transferProjectToOrganization).toHaveBeenCalledExactlyOnceWith(id)
+  expect(changeProjectLibrary).toHaveBeenCalledExactlyOnceWith(
+    id,
+    'shared',
+    'moved-metadata'
+  )
+  expect(account.history.value[0]).toMatchObject({
+    projectId: id,
+    partCount: 2,
+    submitted: { versions: [revision] },
+  })
+  expect(writes()).toHaveLength(2)
+  expect(await submittedParts(jobs())).toMatchObject({
+    project_id: id,
+    parts: [
+      {
+        path: 'plate.kcl',
+        project_version_id: revision,
+        supporting_files: [{ path: 'plate.pdf', project_version_id: revision }],
+      },
+      { path: 'pin.kcl', project_version_id: revision },
+    ],
+  })
+})
+
+it('requires an organization library choice and retries a failed assignment without moving ownership twice', async () => {
+  const {
+    approve,
+    dialog,
+    jobs,
+    writes,
+    transferProjectToOrganization,
+    changeProjectLibrary,
+  } = await prepareProjectSubmission({ multiple: true })
+  const picker = within(dialog).getByRole('combobox', {
+    name: 'Organization library',
+  })
+  const submit = within(dialog).getByRole('button', { name: 'Move and submit' })
+  expect(picker).toHaveValue('')
+  expect(submit).toBeDisabled()
+  const options = within(picker).getAllByRole<HTMLOptionElement>('option')
+  expect(
+    options.filter((option) => option.value).map((option) => option.text)
+  ).toEqual(['Shared Projects', 'Tooling'])
+  fireEvent.change(picker, { target: { value: 'tools' } })
+  expect(submit).toBeEnabled()
+
+  changeProjectLibrary.mockRejectedValueOnce(new Error('Assignment failed'))
+  await approve()
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    'Your organization owns the project'
+  )
+  expect(writes()).toHaveLength(0)
+  await approve()
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(transferProjectToOrganization).toHaveBeenCalledTimes(1)
+  expect(changeProjectLibrary).toHaveBeenLastCalledWith(
+    cloudProjectId,
+    'tools',
+    'moved-metadata'
+  )
+  expect(jobs()).toHaveLength(1)
+})
+
+it('keeps submission locked if the server does not confirm the chosen library', async () => {
+  const { approve, dialog, writes, changeProjectLibrary } =
+    await prepareProjectSubmission()
+  changeProjectLibrary.mockResolvedValueOnce(undefined)
+  await approve()
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    'destination library'
+  )
+  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  expect(writes()).toHaveLength(0)
+})
+
+it.each(['organization', 'saved version', 'permission', 'session', 'library'])(
+  'does not move the project when the %s changes while the dialog is open',
+  async (changed) => {
+    const {
+      approve,
+      dialog,
+      writes,
+      org,
+      personal,
+      closeProject,
+      library,
+      transferProjectToOrganization,
+    } = await prepareProjectSubmission()
+    if (changed === 'organization') org.id = 'another-org'
+    if (changed === 'saved version') personal.revision = 'later-save'
+    if (changed === 'permission')
+      personal.access.can_manage_organization = false
+    if (changed === 'library') library.org_id = 'other'
+    if (changed === 'session') closeProject()
+    await approve()
+    expect(await within(dialog).findByRole('alert')).toBeVisible()
+    expect(transferProjectToOrganization).not.toHaveBeenCalled()
+    expect(writes()).toHaveLength(0)
+    expect(screen.queryByText('Confirm and submit')).toBeNull()
+  }
+)
+
+it('keeps a blocked transfer out of checkout and rechecks ownership on retry', async () => {
+  const { approve, dialog, writes, moved, transferProjectToOrganization } =
+    await prepareProjectSubmission()
+  transferProjectToOrganization
+    .mockRejectedValueOnce(
+      Object.assign(new Error('Conflict'), { status: 409 })
+    )
+    .mockResolvedValueOnce({
+      ...moved,
+      access: { ...moved.access, organization_id: 'wrong-org' },
+    })
+  await approve()
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    'existing Zoo Manufacturing jobs'
+  )
+  expect(writes()).toHaveLength(0)
+  await approve()
+  await waitFor(() =>
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('project owner')
+  )
+  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  expect(writes()).toHaveLength(0)
+})
+
+it('does not submit after closing the project during a move', async () => {
+  const {
+    approve,
+    dialog,
+    writes,
+    closeProject,
+    moved,
+    transferProjectToOrganization,
+    changeProjectLibrary,
+  } = await prepareProjectSubmission()
+  const started = Promise.withResolvers<undefined>()
+  const completed = Promise.withResolvers<typeof moved>()
+  transferProjectToOrganization.mockImplementationOnce(() => {
+    started.resolve(undefined)
+    return completed.promise
+  })
+  await approve()
+  await started.promise
+  expect(
+    within(dialog).getByRole('button', { name: /move.*submit/i })
+  ).toBeDisabled()
+  closeProject()
+  completed.resolve(moved)
+  expect(await within(dialog).findByRole('alert')).toBeVisible()
+  expect(changeProjectLibrary).not.toHaveBeenCalled()
+  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  expect(writes()).toHaveLength(0)
+})
+
+it('rechecks ownership after a lost acknowledgement without moving or submitting twice', async () => {
+  const {
+    approve,
+    dialog,
+    jobs,
+    writes,
+    personal,
+    moved,
+    transferProjectToOrganization,
+  } = await prepareProjectSubmission()
+  transferProjectToOrganization.mockImplementationOnce(async () => {
+    Object.assign(personal, moved)
+    throw new Error('Response lost')
+  })
+  await approve()
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    'Could not confirm'
+  )
+  expect(writes()).toHaveLength(0)
+  await approve()
+  expect(await screen.findByText('Quote requested')).toBeVisible()
+  expect(transferProjectToOrganization).toHaveBeenCalledTimes(1)
+  expect(jobs()).toHaveLength(1)
+})
+
+it.each(['copy', 'move'])(
+  'can retry a rejected quote after a successful %s without repeating it',
+  async (operation) => {
+    const local = operation === 'copy'
+    const {
+      approve,
+      changeProjectLibrary,
+      createJob,
+      jobs,
+      navigate,
+      transferProjectToOrganization,
+      writes,
+    } = await prepareProjectSubmission({ local })
+    createJob.mockResolvedValueOnce(
+      Response.json({ message: 'Choose another material' }, { status: 400 })
+    )
+    await approve()
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose another material'
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(jobs()).toHaveLength(1)
+    expect(navigate).not.toHaveBeenCalled()
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Confirm and submit' })
+    )
+    expect(await screen.findByText('Quote requested')).toBeVisible()
+    expect(jobs()).toHaveLength(2)
+    expect(writes()).toHaveLength(3)
+    expect(navigate).toHaveBeenCalledTimes(local ? 1 : 0)
+    expect(uploadProject).toHaveBeenCalledTimes(local ? 1 : 0)
+    expect(transferProjectToOrganization).toHaveBeenCalledTimes(local ? 0 : 1)
+    expect(changeProjectLibrary).toHaveBeenCalledTimes(local ? 0 : 1)
+  }
+)
 
 it('opens Manufacture for the current KCL file from the header and hides the shortcut once there', async () => {
   registry = new Registry()
@@ -466,7 +1343,7 @@ it('opens Manufacture for the current KCL file from the header and hides the sho
   )
   const view = render(header('modeling'))
   fireEvent.click(
-    screen.getByRole('button', { name: 'Request a Factory quote' })
+    screen.getByRole('button', { name: 'Request a Zoo Manufacturing quote' })
   )
   expect(select).toHaveBeenCalledWith('manufacture-kcl')
   view.rerender(header('manufacture-kcl'))
@@ -512,6 +1389,138 @@ const job = {
   updated_at: '2026-03-12T12:00:00Z',
   status: 'in_production',
 }
+
+it.each(['plate.kcl', 'plate.step'])(
+  'only revises saved project KCL from Recent Jobs: %s',
+  async (entry) => {
+    const projects = createProjectSessionService({
+      readFile: vi.fn(),
+      writeFile: vi.fn(),
+    })
+    const account = await projectQuote(projects)
+    const model = { material: 'Aluminum', finish: 'Anodized', quantity: 1 }
+    const summary = {
+      ...job,
+      project_id: cloudProjectId,
+      status: 'quoting',
+      current_version_id: 'job-save',
+      part_count: 2,
+    }
+    const request = vi.fn<typeof fetch>(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/user/projects/' + cloudProjectId)
+        return Response.json({
+          id: cloudProjectId,
+          title: 'Assembly',
+          revision: 'model-3',
+          access: { scope: 'personal', can_edit: true },
+          files: [
+            {
+              relative_path: 'pin.kcl',
+              file_role: 'project_file',
+              byte_size: 15,
+            },
+          ],
+        })
+      if (path.endsWith('/versions') && init?.method === 'POST')
+        return Response.json({ id: jobId, status: 'quoting' })
+      if (path.endsWith('/factory/jobs'))
+        return Response.json({ items: [summary] })
+      if (path.endsWith('/factory/jobs/' + jobId))
+        return Response.json({
+          job: summary,
+          project_id: cloudProjectId,
+          current_version: {
+            id: 'job-save',
+            created_at: summary.updated_at,
+            submitted_inputs: {
+              parts: [
+                {
+                  ...model,
+                  path: entry,
+                  project_version_id: 'model-2',
+                  supporting_files: [
+                    { path: 'drawing.pdf', project_version_id: 'drawing-1' },
+                  ],
+                },
+                { ...model, path: 'pin.kcl', project_version_id: 'model-1' },
+              ],
+            },
+          },
+        })
+      return new Response(null, { status: 404 })
+    })
+    vi.stubGlobal('fetch', request)
+    await account.refresh()
+    const history = render(
+      <MemoryRouter>
+        <RecentJobs />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Job c2965d7f/ }))
+    await screen.findByText('model-2')
+    const revise = screen.queryByRole('button', { name: 'Revise job' })
+    if (entry === 'plate.step') {
+      expect(revise).toBeNull()
+      expect(account.draft.peek().parts).toBeUndefined()
+      expect(request).toHaveBeenCalledTimes(2)
+      return
+    }
+    if (!revise) throw new Error('Expected a revision action')
+    fireEvent.click(revise)
+    history.unmount()
+    const area = openAssembly(projects)
+    const view = render(area('pin.step'))
+    await screen.findByText('Review job')
+    expect(
+      screen.getByRole('link', { name: 'Zoo Manufacturing web portal' })
+    ).toBeVisible()
+    expect(
+      screen.getByText(/saving your project doesn’t update the job/i)
+    ).toBeVisible()
+    const originalParts = account.draft.peek().parts
+    fireEvent.click(screen.getByRole('button', { name: 'Add part' }))
+    expect(screen.queryByText('Use this model')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(
+      (
+        await screen.findAllByRole('button', { name: 'Change part in step 1' })
+      )[1]
+    )
+    expect(screen.queryByText('Use this model')).toBeNull()
+    expect(account.draft.peek().parts).toBe(originalParts)
+    view.rerender(area('pin.kcl'))
+    fireEvent.click(screen.getByRole('button', { name: 'Use this model' }))
+    await screen.findByText('Saved version model-3')
+    fireEvent.change((await screen.findAllByLabelText('Quantity'))[1], {
+      target: { value: '3' },
+    })
+    expect(screen.queryByLabelText('Recipient')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Review job' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Submit revision' })
+    )
+    expect(await screen.findByText('Job revised')).toBeVisible()
+    const posts = request.mock.calls.filter(
+      ([, init]) => init?.method === 'POST'
+    )
+    const body = await submittedParts(posts)
+    expect(body).not.toHaveProperty('shipping_address_revision_id')
+    expect(body).toMatchObject({
+      project_id: cloudProjectId,
+      parts: [
+        {
+          path: entry,
+          project_version_id: 'model-2',
+          supporting_files: [
+            { path: 'drawing.pdf', project_version_id: 'drawing-1' },
+          ],
+        },
+        { path: 'pin.kcl', quantity: 3, project_version_id: 'model-3' },
+      ],
+    })
+  }
+)
 
 it('pages through org jobs, keeps the list on refresh failure and loads only the selected job', async () => {
   registry = new Registry()
@@ -616,10 +1625,136 @@ it('opens a personal job from Homebase even if it is not on the first page, and 
     '/user/factory/jobs/' + jobId
   )
   expect(
-    screen.getByRole('link', { name: 'View job in Factory' })
+    screen.getByRole('link', { name: 'View job in Zoo Manufacturing' })
   ).toHaveAttribute(
     'href',
     expect.stringContaining('/account/manufacturing?job=' + jobId)
   )
+  account.dispose()
+})
+
+it('opens the linked Studio project in a new Manufacture tab without losing the draft or fetching each job', async () => {
+  registry = new Registry()
+  const account = createFactoryAccount('test', true, 'Workshop')
+  const id = cloudProjectId
+  const studio = {
+    ...job,
+    project_id: id,
+    current_version_id: 'factory-revision',
+    part_count: 2,
+  }
+  const project = {
+    id,
+    title: 'Pocket Plate',
+    library_id: 'shared',
+    revision: 'v8',
+  }
+  const services = createCloudProjectsServices(
+    { ...noopfs.impl, ...posix },
+    () => ({ enabled: true, accountId: 'workshop' })
+  )
+  onTestFinished(() => services.dispose())
+  listCloudProjects.mockResolvedValue([project])
+  await services.cloud.listProjects()
+  const draft = { fields: { quantity: '3' } }
+  account.draft.value = draft
+  await registry.configure([
+    provide(factoryService, signal({ account, generation: 1 })),
+    provide(routerService, createRouterRegistryService()),
+    provide(cloudStorageService, services.cloud),
+    contribute(projectLibraryTypesFacet, () => ({
+      type: 'cloud' as const,
+      title: 'Zoo Cloud',
+      libraries: apiProjectLibraries([
+        { id: 'shared', name: 'Shared Projects', org_id: 'org', source: 'zds' },
+      ]),
+    })),
+  ])
+  const part = { material: 'Steel', finish: 'Plain', quantity: 1 }
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [
+          studio,
+          { ...job, id: 'uploaded', part_count: 1 },
+          { ...job, id: 'invalid', project_id: '../bad' },
+        ],
+      })
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        job: studio,
+        project_id: id,
+        current_version: {
+          id: studio.current_version_id,
+          submitted_inputs: {
+            parts: [
+              { ...part, path: 'plate.kcl', project_version_id: 'savedA' },
+              { ...part, path: 'pin.kcl', project_version_id: 'savedB' },
+            ],
+          },
+        },
+      })
+    )
+    .mockResolvedValueOnce(
+      Response.json({ items: [{ ...studio, current_version_id: 'changed' }] })
+    )
+  vi.stubGlobal('fetch', request)
+  await account.refresh()
+  const router = createMemoryRouter([{ path: '*', element: <RecentJobs /> }])
+  render(<RouterProvider router={router} />)
+  const open = () => screen.getByRole('link', { name: 'Open project' })
+  expect(screen.getByText('Pocket Plate')).toBeVisible()
+  expect(screen.getByText('Shared Projects · 2 parts')).toBeVisible()
+  expect(screen.getByText('Latest v8')).toBeVisible()
+  expect(screen.queryByText(/Submitted/)).toBeNull()
+  expect(request).toHaveBeenCalledTimes(1)
+  fireEvent.click(open())
+  await vi.waitFor(() =>
+    expect(router.state.location).toMatchObject({
+      pathname: '/project/' + id,
+      search: '?workspace=manufacture-project',
+      state: { newWorkspaceTab: true },
+    })
+  )
+  expect(account.draft.peek()).toBe(draft)
+  fireEvent.click(screen.getByRole('button', { name: /Job c2965d7f/ }))
+  expect(await screen.findByText('Submitted · 2 versions')).toBeVisible()
+  expect(screen.getByText('savedA')).toBeVisible()
+  expect(screen.getByText('savedB')).toBeVisible()
+  expect(open()).toHaveAttribute(
+    'href',
+    '/project/' + id + '?workspace=manufacture-project'
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'All jobs' }))
+  expect(screen.getByText('Submitted · 2 versions')).toBeVisible()
+  listCloudProjects.mockResolvedValueOnce([{ ...project, revision: 'v9' }])
+  await act(async () => {
+    await services.cloud.listProjects()
+  })
+  expect(screen.getByText('Latest v9')).toBeVisible()
+  listCloudProjects.mockResolvedValueOnce([])
+  await act(async () => {
+    await services.cloud.listProjects()
+  })
+  expect(screen.getByText('Project unavailable')).toBeVisible()
+  expect(screen.queryByRole('link', { name: 'Open project' })).toBeNull()
+  expect(screen.getByText('Submitted · 2 versions')).toBeVisible()
+  const refreshProjects = () =>
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Refresh cloud projects' })
+    )
+  listCloudProjects.mockRejectedValueOnce(new Error('Offline'))
+  refreshProjects()
+  expect(await screen.findByText('Could not load projects')).toBeVisible()
+  expect(screen.queryByRole('link', { name: 'Open project' })).toBeNull()
+  refreshProjects()
+  await screen.findByRole('link', { name: 'Open project' })
+  await act(async () => {
+    await account.refresh()
+  })
+  expect(screen.queryByText(/Submitted/)).toBeNull()
+  expect(request).toHaveBeenCalledTimes(3)
   account.dispose()
 })

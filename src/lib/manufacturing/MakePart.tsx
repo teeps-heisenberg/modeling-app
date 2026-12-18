@@ -9,12 +9,13 @@ import type {
 } from '@src/lib/manufacturing/account'
 import type { FactoryOptions } from '@src/lib/manufacturing/api'
 import { Specifications } from '@src/lib/manufacturing/JobForm'
-import type { Part } from '@src/lib/manufacturing/part'
+import { partExtension } from '@src/lib/manufacturing/part'
+import { type Binding, usePartPicker } from '@src/lib/manufacturing/PartPicker'
 import {
-  type Binding,
-  PartDropzone,
-  usePartPicker,
-} from '@src/lib/manufacturing/PartPicker'
+  FileUploadHelp,
+  ModelError,
+  StepUploadHelp,
+} from '@src/lib/manufacturing/Portal'
 import { factoryService } from '@src/lib/manufacturing/registry/contract'
 import { projectSessionService } from '@src/lib/projectSession/next/contract'
 import { workspaceTabsService } from '@src/lib/workspaces/registry/contract'
@@ -24,10 +25,16 @@ export function MakePart({ binding }: { binding?: Binding }) {
   useSignals()
   const { registry } = useApp()
   const state = registry.optional(factoryService)?.value
+  const project = binding?.opening.project.value
   return (
     <div className={`${styles.area} ${styles.handoff}`}>
       <QuoteSetup
-        key={state && 'account' in state ? state.generation : 'unavailable'}
+        key={JSON.stringify([
+          state && 'account' in state ? state.generation : 'unavailable',
+          project?.storage?.projectId,
+          project?.contents.path,
+          binding?.activePath,
+        ])}
         binding={binding}
       />
     </div>
@@ -45,62 +52,73 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
   const account = state && 'account' in state ? state.account : undefined
   const draft = account?.draft.value
   const opening = binding?.opening
-  const root = opening?.project.value.contents.path
+  const project = opening?.project.value
   const activePath = binding?.activePath
   const workspace = !binding
     ? 'manufacture'
     : !activePath
       ? 'manufacture-project'
-      : /\.kcl$/i.test(activePath)
+      : partExtension.test(activePath)
         ? 'manufacture-kcl'
         : 'manufacture-file'
   const available = management?.options.some(
     (option) => option.id === workspace
   )
-  const [file, setFile] = useState<Part>()
   const [edits, setEdits] = useState<Record<string, string>>({})
   const [replace, setReplace] = useState<FactoryDraft>()
   const [problem, setProblem] = useState('')
-  const blocked = account?.pending.value || account?.uncertain.value
+  const blocked =
+    account?.pending.value || account?.uncertain.value || draft?.copyUncertain
+  const existing = draft?.receipt ? undefined : draft?.parts?.[0]
+  const { selected, chooseProjectPart, busy, error, isStep } = usePartPicker({
+    binding,
+    select(part, projectRoot) {
+      if (!canPrepare(part.entry)) {
+        setProblem('The model or quote changed. Try again.')
+        return
+      }
+      void open({
+        parts: [part],
+        projectRoot,
+        fields: edits,
+      })
+    },
+  })
 
-  const { selected, chooseProjectPart, chooseFile, busy, error } =
-    usePartPicker({
-      binding,
-      select(part, projectRoot) {
-        if (!projectRoot) {
-          setFile(part)
-          return
-        }
-        const tab = tabs.items
-          .peek()
-          .find((item) => item.id === tabs.activeId.peek())
-        if (
-          !opening ||
-          !tab ||
-          tab.id !== tabId ||
-          tab.scope !== 'file' ||
-          tab.opening !== opening ||
-          tab.file !== part.entry ||
-          opening.signal.aborted ||
-          registry.required(projectSessionService).currentSession.peek() !==
-            opening
-        ) {
-          setProblem('The model or quote changed. Try again.')
-          return
-        }
-        prepare(part, projectRoot)
-      },
-    })
+  const matchingPart =
+    !!selected &&
+    draft?.parts?.length === 1 &&
+    !draft.jobId &&
+    draft.picking === undefined &&
+    existing?.entry === selected &&
+    existing.project?.root === project?.contents.path &&
+    existing.project?.id === project?.storage?.projectId
+  const resume = !!existing && (!selected || matchingPart)
+  const conflict = !!selected && !!existing && !matchingPart
+  const confirming = conflict && replace === draft && !blocked
+  const fields = { ...(matchingPart ? draft.fields : undefined), ...edits }
 
-  const existing = draft?.receipt ? undefined : draft?.part
-  const resume = !selected && !file && existing
-  const conflict =
-    existing &&
-    !resume &&
-    (file || draft?.projectRoot !== root || existing.entry !== selected)
-  const fields = {
-    ...(conflict || draft?.receipt ? undefined : draft?.fields),
-    ...edits,
+  function canPrepare(entry: string) {
+    const tab = tabs.items
+      .peek()
+      .find((item) => item.id === tabs.activeId.peek())
+    return (
+      account &&
+      !account.lifetime.aborted &&
+      factory?.peek() === state &&
+      account.draft.peek() === draft &&
+      !account.pending.peek() &&
+      !account.uncertain.peek() &&
+      !draft?.copyUncertain &&
+      opening &&
+      !opening.signal.aborted &&
+      tab?.id === tabId &&
+      tab?.scope === 'file' &&
+      tab.opening === opening &&
+      tab.file === entry &&
+      registry.optional(projectSessionService)?.currentSession.peek() ===
+        opening
+    )
   }
 
   async function open(next?: FactoryDraft) {
@@ -115,82 +133,74 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
     }
   }
 
-  function prepare(part?: Part, projectRoot?: string) {
-    if (
-      !account ||
-      factory?.peek() !== state ||
-      account.draft.peek() !== draft ||
-      account.pending.peek() ||
-      account.uncertain.peek() ||
-      tabs.activeId.peek() !== tabId
-    ) {
-      setProblem('The model or quote changed. Try again.')
-      return
-    }
-    void open({ part, projectRoot, fields })
-  }
-
-  if (!available) {
-    return (
-      <div className={styles.make}>
-        <ManufactureWidget />
-      </div>
-    )
-  }
-
-  const confirming = conflict && replace === draft && !blocked
-  const model = selected ?? file?.entry ?? existing?.entry
+  const model = selected ?? existing?.entry
+  const showAction = !!(blocked || resume || selected || !binding)
   return (
     <form
       className={styles.make}
       onSubmit={(event) => {
         event.preventDefault()
         setProblem('')
-        if (!account || resume || blocked) void open()
-        else if (conflict && replace !== draft) setReplace(draft)
-        else if (selected) chooseProjectPart()
-        else prepare(file)
+        if (!available || busy || !showAction) return
+        if (!account || blocked) void open()
+        else if (!selected) void open(draft?.receipt ? {} : undefined)
+        else if (!canPrepare(selected))
+          setProblem('The model or quote changed. Try again.')
+        else if (matchingPart) {
+          void open(
+            Object.keys(edits).length
+              ? {
+                  ...draft,
+                  fields,
+                  order: undefined,
+                }
+              : undefined
+          )
+        } else if (conflict && !confirming) setReplace(draft)
+        else void chooseProjectPart()
       }}
     >
       <ManufactureWidget
         startAction={
-          <>
-            {confirming && (
-              <button
-                type="button"
-                className={styles.secondary}
-                disabled={busy}
-                onClick={() => setReplace(undefined)}
-              >
-                Cancel
-              </button>
-            )}
-            <button
-              type="submit"
-              className={styles.primary}
-              disabled={busy}
-              aria-busy={busy}
-            >
-              {busy ? (
-                'Preparing…'
-              ) : confirming ? (
-                'Replace draft'
-              ) : blocked ? (
-                'Check Factory job'
-              ) : resume ? (
-                'Continue draft'
-              ) : (
-                <span>
-                  Manufacture
-                  <span className={styles.fullLabel}> your design</span>
-                </span>
+          available && showAction ? (
+            <>
+              {confirming && (
+                <button
+                  type="button"
+                  className={styles.secondary}
+                  disabled={busy}
+                  onClick={() => setReplace(undefined)}
+                >
+                  Cancel
+                </button>
               )}
-            </button>
-          </>
+              <button
+                type="submit"
+                className={styles.primary}
+                disabled={busy}
+                aria-busy={busy}
+              >
+                {busy ? (
+                  'Preparing…'
+                ) : confirming ? (
+                  'Replace draft'
+                ) : blocked ? (
+                  'Check job'
+                ) : resume ? (
+                  'Continue draft'
+                ) : (
+                  <span>
+                    Manufacture
+                    <span className={styles.fullLabel}> your design</span>
+                  </span>
+                )}
+              </button>
+            </>
+          ) : binding ? null : undefined
         }
       >
         <div className={styles.setup}>
-          {model ? (
+          {model && (
             <div className={styles.model}>
               <CustomIcon
                 name="model"
@@ -200,54 +210,63 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
               <span className="truncate" dir="rtl" title={model}>
                 <bdi>{model}</bdi>
               </span>
-              {file && (
-                <button
-                  type="button"
-                  className="m-0 ml-auto rounded border-0 p-1"
-                  aria-label="Remove file"
-                  onClick={() => setFile(undefined)}
-                >
-                  <CustomIcon name="close" className="h-4 w-4" aria-hidden />
-                </button>
-              )}
             </div>
-          ) : account && !blocked ? (
-            <PartDropzone compact chooseFile={chooseFile} busy={busy} />
-          ) : null}
+          )}
+          {selected && !blocked && (
+            <span className="text-xs text-2">
+              Only saved files are included.
+            </span>
+          )}
+          {!selected &&
+            (isStep ? (
+              <StepUploadHelp />
+            ) : (
+              <div className="space-y-1 text-xs">
+                {binding && (
+                  <p className="m-0 text-2">
+                    Select a KCL model in Project Files.
+                  </p>
+                )}
+                <FileUploadHelp />
+              </div>
+            ))}
           {blocked ? (
             <span role="status" className="text-xs text-2">
-              Check the current Factory job before starting another.
+              Check the current Zoo Manufacturing job before starting another.
             </span>
-          ) : resume ? (
+          ) : resume && !selected && existing ? (
             <div className="text-xs text-2">
               {[
                 existing.source,
-                fields.material,
-                fields.finish,
-                fields.quantity && `Qty ${fields.quantity}`,
+                draft?.fields?.[existing.entry + ':material'],
+                draft?.fields?.[existing.entry + ':finish'],
+                draft?.fields?.[existing.entry + ':quantity'] &&
+                  `Qty ${draft.fields[existing.entry + ':quantity']}`,
               ]
                 .filter(Boolean)
                 .join(' · ')}
             </div>
-          ) : account ? (
+          ) : account && selected && available ? (
             <QuickSpecs
               account={account}
+              entry={selected}
               fields={fields}
               busy={busy}
               edit={(name, value) =>
-                setEdits((prev) => ({ ...prev, [name]: value }))
+                setEdits((values) => ({ ...values, [name]: value }))
               }
             />
           ) : null}
           {(error || problem) && (
             <span role="alert" className="text-xs">
-              {error || problem}
+              <ModelError message={error || problem} />
             </span>
           )}
 
-          {confirming && (
-            <span className="text-xs">
-              Replace the draft for {existing.source} / {existing.entry}?
+          {confirming && existing && (
+            <span className="text-xs break-words">
+              Replace the draft for {existing.source} /{' '}
+              {draft?.parts?.map((part) => part.entry).join(', ')}?
             </span>
           )}
         </div>
@@ -258,11 +277,13 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
 
 function QuickSpecs({
   account,
+  entry,
   fields,
   edit,
   busy,
 }: {
   account: FactoryAccount
+  entry: string
   fields: Readonly<Record<string, string>>
   edit: (name: string, value: string) => void
   busy: boolean
@@ -290,7 +311,7 @@ function QuickSpecs({
   if (failed)
     return (
       <div className="flex items-center justify-between gap-2 text-xs text-2">
-        <span role="status">Factory options unavailable</span>
+        <span role="status">Zoo Manufacturing options unavailable</span>
         <button
           type="button"
           className={styles.secondary}
@@ -303,7 +324,7 @@ function QuickSpecs({
   if (!catalog)
     return (
       <span role="status" className="text-xs text-2">
-        Loading Factory options…
+        Loading Zoo Manufacturing options…
       </span>
     )
   return (
@@ -312,10 +333,10 @@ function QuickSpecs({
         catalog={catalog}
         optional
         input={(name, fallback = '') => ({
-          name,
-          value: fields[name] ?? fallback,
+          name: entry + ':' + name,
+          value: fields[entry + ':' + name] ?? fallback,
           onChange(event) {
-            edit(name, event.currentTarget.value)
+            edit(entry + ':' + name, event.currentTarget.value)
           },
         })}
       />

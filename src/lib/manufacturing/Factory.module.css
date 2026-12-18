@@ -77,25 +77,14 @@
 .steps li[data-complete="true"]::after {
   @apply border-primary/50;
 }
-.drop {
-  @apply flex flex-col items-center gap-3 rounded-xl border border-dashed b-4 bg-2/60 px-3 text-center;
-  padding-block: clamp(1rem, 6cqb, 3rem);
-}
-@media (prefers-reduced-motion: no-preference) {
-  :global(:root:not([data-reduce-motion])) .drop {
-    transition:
-      background-color 140ms ease-out,
-      border-color 140ms ease-out;
-  }
-}
-.drop[data-dragging="true"] {
-  @apply border-primary bg-primary/10;
-}
-.drop[data-dragging="true"] > svg {
-  @apply text-primary;
-}
 .selectedPart {
   @apply flex min-w-0 flex-col gap-2 rounded-xl bg-2/60 p-3;
+}
+.formFields {
+  @apply m-0 flex min-w-0 flex-col gap-6 border-0 p-0;
+}
+.partActions {
+  @apply flex flex-wrap items-center gap-2;
 }
 .partHeader {
   @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1;
@@ -242,6 +231,9 @@
 .job {
   @apply m-0 flex w-full flex-col gap-1 rounded-md border-0 bg-2 px-3 py-2 text-left text-sm text-default hover:bg-3/60;
 }
+.project {
+  @apply flex min-w-0 flex-col gap-1 rounded-md bg-2 px-3 pb-3 pt-1 text-sm;
+}
 .status {
   @apply text-xs text-2;
 }
@@ -290,15 +282,6 @@
 .setup:empty {
   display: none;
 }
-.quickDrop {
-  @apply flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed b-3/60 bg-2/30 px-3 py-2 text-sm;
-}
-.quickDrop[data-dragging="true"] {
-  @apply border-primary bg-primary/10;
-}
-.quickDrop strong {
-  @apply font-medium;
-}
 .model {
   @apply flex min-w-0 items-center gap-2 rounded-md bg-2 px-2.5 py-2 text-sm font-medium;
 }
@@ -327,10 +310,6 @@
   }
 }
 @container manufacture (height < 16rem) or (width < 18rem) {
-  .quickDrop {
-    @apply gap-1 p-1.5 text-xs;
-  }
-  .area .quickDrop .secondary,
   .area .make .primary {
     @apply gap-1 px-2 py-1 text-xs;
   }
@@ -343,16 +322,10 @@
     @apply sr-only;
   }
 }
-@container manufacture (height < 9rem) or (width < 15rem) {
-  .quickDrop span span {
-    display: none;
-  }
-}
 @container manufacture (height < 9rem) {
   .setup {
     @apply gap-1;
   }
-  .quickDrop,
   .model {
     @apply min-h-7 px-1.5 py-0 text-xs;
   }
@@ -365,13 +338,5 @@
   }
   .area .specs :is(select, input) {
     @apply h-6 px-1 py-0;
-  }
-}
-@container manufacture (width < 12rem) {
-  .quickDrop > span {
-    display: none;
-  }
-  .quickDrop {
-    @apply justify-center;
   }
 }

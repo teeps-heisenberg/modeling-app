@@ -1,16 +1,105 @@
 import { posix } from '@chainner/node-path'
 import * as Schema from 'effect/Schema'
+import { isSafeProjectArchivePath } from '@src/lib/cloudProjects/runtime/archiveContents'
+import { isExcludedProjectPath } from '@src/lib/cloudProjects/runtime/paths'
 import { ProjectFilePath } from '@src/lib/workspaces/scope'
 import type { ModuleType } from '@src/lib/wasm_lib_wrapper'
 
+export interface Drawing {
+  pending?: boolean
+  path: string
+  version?: string
+}
 export interface Part {
+  project: {
+    root: string
+    id?: string
+    version?: string
+    transferToOrgId?: string
+    fileCount?: number
+    destinationLibrary?: string
+    pdfs: string[]
+    size?: number
+  }
+  drawings?: Drawing[]
   source: string
   entry: string
-  capturedAt: Date
   files: { path: string; data: Blob }[]
 }
 
-export const partExtension = /\.(kcl|step|stp)$/i
+export function needsCloudLibrary(part: Part | undefined) {
+  const source = part?.project
+  return !!source && (!source.id || !!source.transferToOrgId)
+}
+
+export const partExtension = /\.kcl$/i
+export const stepExtension = /\.ste?p$/i
+export const foreignImportMessage =
+  'This model imports geometry. Export the finished part as STEP, including your edits.'
+
+const projectOnly =
+  'Add KCL files to a project and choose a model from Project Files. Use the Zoo Manufacturing web portal for STEP or STP files.'
+
+export function sameProject(a: Part['project'], b: Part['project']) {
+  return a.id === b.id && (!!a.id || a.root === b.root)
+}
+
+export function isProjectPdf(path: string) {
+  return (
+    /\.pdf$/i.test(path) &&
+    isSafeProjectArchivePath(path) &&
+    !isExcludedProjectPath(path)
+  )
+}
+
+function validPath(path: string) {
+  return Schema.is(ProjectFilePath)(path) && !/(^|\/)\.|["\r\n]/.test(path)
+}
+
+export function selectionError(parts: readonly Part[], revision = false) {
+  if (!parts.length || parts.length > 100)
+    return 'Choose between 1 and 100 models.'
+  const first = parts[0].project
+  const paths = new Set<string>()
+  for (const part of parts) {
+    const { project, entry } = part
+    // A draft from an earlier version may still contain standalone files.
+    if (!project || !validPath(entry) || !partExtension.test(entry))
+      return projectOnly
+    if (paths.has(entry)) return 'Choose each model only once.'
+    paths.add(entry)
+    if (
+      !sameProject(project, first) ||
+      project.transferToOrgId !== first.transferToOrgId ||
+      (!revision && project.version !== first.version)
+    )
+      return 'Choose KCL models from the same saved project and version.'
+    if (project.id) {
+      if (!project.id.trim() || !project.version?.trim() || part.files.length)
+        return 'Choose the model again from its saved project.'
+    } else if (
+      revision ||
+      !project.root ||
+      project.version ||
+      project.transferToOrgId ||
+      part.files[0]?.path !== entry
+    ) {
+      return projectOnly
+    }
+    if (part.files.some(({ path }) => !partExtension.test(path)))
+      return foreignImportMessage
+    for (const drawing of part.drawings ?? []) {
+      if (!isProjectPdf(drawing.path) || 'data' in drawing)
+        return 'Choose a supporting PDF from this project.'
+      if (drawing.pending) continue
+      if (
+        (project.id && !drawing.version) ||
+        (!revision && drawing.version !== project.version)
+      )
+        return 'Choose a saved PDF from the selected project version.'
+    }
+  }
+}
 
 export function readImports(wasm: ModuleType) {
   return async (data: Blob) => {
@@ -26,15 +115,16 @@ export function readImports(wasm: ModuleType) {
         'Fix the KCL syntax or choose a nonempty model before submitting.'
       )
     const paths: string[] = []
+    let foreign = false
     const { traverse } = await import('@src/lang/queryAst')
     traverse(result.program, {
       enter(node) {
         if (node.type !== 'ImportStatement') return
         if (node.path.type === 'Kcl') paths.push(node.path.filename)
-        if (node.path.type === 'Foreign') paths.push(node.path.path)
+        if (node.path.type === 'Foreign') foreign = true
       },
     })
-    return paths
+    return foreign ? new Error(foreignImportMessage) : paths
   }
 }
 
@@ -43,29 +133,23 @@ export async function capturePart(
   source: string,
   entry: string,
   read: (path: string) => Promise<Blob | undefined>,
-  imports: (data: Blob) => Promise<string[] | Error>
+  imports: (data: Blob) => Promise<string[] | Error>,
+  project: Part['project']
 ): Promise<Part | Error> {
+  if (!partExtension.test(entry)) return new Error(projectOnly)
   const paths = new Set([entry])
   const files: Part['files'] = []
   for (const path of paths) {
-    if (
-      !Schema.is(ProjectFilePath)(path) ||
-      /(^|\/)\.|["\r\n]/.test(path) ||
-      !partExtension.test(path)
-    )
-      return new Error(
-        'Choose a STEP, STP or KCL model with imports inside the project. You can also export the part as STEP.'
-      )
+    const safe =
+      project.id && path !== entry
+        ? isSafeProjectArchivePath(path) && !isExcludedProjectPath(path)
+        : validPath(path)
+    if (!safe) return new Error('Choose KCL files inside the project.')
+    if (!partExtension.test(path)) return new Error(foreignImportMessage)
     const data = await read(path)
-    if (!data)
-      return new Error(
-        'Missing ' +
-          path +
-          '. Open the project to include its imports, or drop an exported STEP file.'
-      )
+    if (!data) return new Error('Save ' + path + ' in this project first.')
     if (!data.size) return new Error(path + ' is empty.')
     files.push({ path, data })
-    if (!/\.kcl$/i.test(path)) continue
     const dependencies = await imports(data)
     if (dependencies instanceof Error) return dependencies
     for (const name of dependencies) {
@@ -74,32 +158,5 @@ export async function capturePart(
       paths.add(posix.join(posix.dirname(path), name))
     }
   }
-  // Factory opens main.kcl or the first KCL file in byte order. Preserve
-  // the selected entry and relative imports in the copy sent to Factory.
-  if (
-    entry !== 'main.kcl' &&
-    files.slice(1).some(({ path }) => /\.kcl$/i.test(path))
-  ) {
-    const directory = posix.dirname(entry)
-    const imports = files.slice(1).map(({ path, data }) => ({
-      path: posix.relative(directory, path),
-      data,
-    }))
-    if (
-      imports.some(
-        ({ path }) =>
-          path.startsWith('../') || path.toLowerCase() === 'main.kcl'
-      )
-    )
-      return new Error(
-        'This model imports files outside its folder or another main.kcl. Export it as STEP instead.'
-      )
-    return {
-      source,
-      entry,
-      files: [{ path: 'main.kcl', data: files[0].data }, ...imports],
-      capturedAt: new Date(),
-    }
-  }
-  return { source, entry, files, capturedAt: new Date() }
+  return { source, entry, files, project }
 }

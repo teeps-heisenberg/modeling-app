@@ -256,7 +256,7 @@ it('offers a starting action in all four widgets and keeps Homebase open in its 
   for (const [name, search] of [
     ['All Projects', '?workspace=design'],
     ['Recent Jobs', '?workspace=manufacture'],
-    ['Submit Factory Job', '?workspace=manufacture&action=new-job'],
+    ['Start a Zoo Manufacturing job', '?workspace=manufacture&action=new-job'],
     ['Create a Plugin', '?workspace=extend&action=new-plugin'],
     ['Explore APIs', '?workspace=api'],
     ['Get API Token', '?workspace=api&action=new-token'],
@@ -341,7 +341,9 @@ it('opens the same Factory job from Design without starting a new quote', async 
     pane.queryByRole('button', { name: 'Open Manufacture workspace' })
   ).toBeNull()
   expect(pane.getByRole('button', { name: 'Recent Jobs' })).toBeVisible()
-  expect(pane.getByRole('button', { name: 'Submit Factory Job' })).toBeVisible()
+  expect(
+    pane.getByRole('button', { name: 'Start a Zoo Manufacturing job' })
+  ).toBeVisible()
   fireEvent.click(job)
   expect(router.state.location.search).toBe(
     '?workspace=manufacture&job=part+%26+1'

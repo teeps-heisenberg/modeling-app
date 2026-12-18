@@ -1,5 +1,5 @@
 import { routerService } from '@src/registry/contracts/router'
-import { partExtension } from '@src/lib/manufacturing/part'
+import { stepExtension } from '@src/lib/manufacturing/part'
 import { projectSessionService } from '@src/lib/projectSession/next/contract'
 import { projectRouteFile } from '@src/lib/projectSession/next/routeEditor'
 import { projectWorkspaceHref } from '@src/lib/workspaces/tabs'
@@ -35,7 +35,9 @@ const account = factory({
   key: 'factory.account',
   dependencies: { auth: observeService(authService) },
   create: ({ auth }) => {
-    const state = signal<FactoryState>({ message: 'Checking Factory access…' })
+    const state = signal<FactoryState>({
+      message: 'Checking Zoo Manufacturing access…',
+    })
     let generation = 0
     return {
       items: [
@@ -43,8 +45,10 @@ const account = factory({
         contribute(factoryJobsNoticeFacet, () => {
           const value = state.value
           if ('message' in value) return value.message
-          if (value.account.loading.value) return 'Loading Factory jobs…'
-          if (value.account.failed.value) return 'Could not load Factory jobs.'
+          if (value.account.loading.value)
+            return 'Loading Zoo Manufacturing jobs…'
+          if (value.account.failed.value)
+            return 'Could not load Zoo Manufacturing jobs.'
           return undefined
         }),
         contribute(factoryJobsFacet, () => {
@@ -57,7 +61,9 @@ const account = factory({
           const identity = auth.current.value
           const organization = identity?.organization
           if (!identity?.user.value || !identity.isLoggedIn.value)
-            state.value = { message: 'Sign in to submit a Factory job.' }
+            state.value = {
+              message: 'Sign in to submit a Zoo Manufacturing job.',
+            }
           else if (organization?.loading.value)
             state.value = { message: 'Checking your organization…' }
           else if (organization?.error.value)
@@ -70,7 +76,8 @@ const account = factory({
             const account = createFactoryAccount(
               identity.token.value,
               !!org,
-              org?.name || (org ? 'Organization' : 'Personal account')
+              org?.name || (org ? 'Organization' : 'Personal account'),
+              org?.id
             )
             state.value = { account, generation: ++generation }
             void account.refresh()
@@ -235,10 +242,10 @@ const navigation = factory({
         matches({ tab }) {
           if (tab.scope !== 'file' || /\.kcl$/i.test(tab.file.path))
             return false
-          // Allow browsing support files without offering Manufacture for unrelated documents.
+          // STEP opens portal guidance. Keep support files browsable in Manufacture.
           const search = router.current.value?.location.value.search
           return (
-            partExtension.test(tab.file.path) ||
+            stepExtension.test(tab.file.path) ||
             isManufactureProject(new URLSearchParams(search).get('workspace'))
           )
         },
@@ -280,7 +287,8 @@ const navigation = factory({
 export default createZdsPlugin({
   id: 'factory',
   title: 'Manufacture',
-  description: 'Prepare a part, request a Factory quote and track jobs.',
+  description:
+    'Prepare parts, request a Zoo Manufacturing quote and track jobs.',
   items: [
     [
       account,

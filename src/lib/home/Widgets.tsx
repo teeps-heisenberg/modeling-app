@@ -233,7 +233,7 @@ export function ManufactureWidget({
   return (
     <RecentWork
       beforeActions={children}
-      startLabel="Submit Factory Job"
+      startLabel="Start a Zoo Manufacturing job"
       start={() => open({ action: 'new-job' })}
       startAction={startAction}
       browseLabel="Recent Jobs"

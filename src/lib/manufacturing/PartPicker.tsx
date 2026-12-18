@@ -1,20 +1,30 @@
-import { ActionButton } from '@src/components/ActionButton'
-import { getActionButtonClasses } from '@src/components/actionButtonStyles'
 import { useSignals } from '@preact/signals-react/runtime'
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ActionButton } from '@src/components/ActionButton'
 import { CustomIcon } from '@src/components/CustomIcon'
 import { useApp } from '@src/lib/boot'
-import { editorsService } from '@src/lib/editors/registry/contract'
 import { assertProjectPathWithoutSymlinks } from '@src/lib/fileSystem/projectPath'
-import { getRelativePathIfContained } from '@src/lib/paths'
-import type { OpenProjectSession } from '@src/lib/projectSession/next/contract'
-import { projectSessionService } from '@src/lib/projectSession/next/contract'
 import {
   capturePart,
+  isProjectPdf,
   partExtension,
   readImports,
+  stepExtension,
   type Part,
 } from '@src/lib/manufacturing/part'
+import {
+  FileUploadHelp,
+  ModelError,
+  StepUploadHelp,
+} from '@src/lib/manufacturing/Portal'
+import { savedPart } from '@src/lib/manufacturing/project'
+import { factoryService } from '@src/lib/manufacturing/registry/contract'
+import { getRelativePathIfContained } from '@src/lib/paths'
+import {
+  projectSessionService,
+  type OpenProjectSession,
+} from '@src/lib/projectSession/next/contract'
+import { workspaceTabsService } from '@src/lib/workspaces/registry/contract'
 import styles from './Factory.module.css'
 
 export interface Binding {
@@ -24,263 +34,217 @@ export interface Binding {
 
 interface PickerProps {
   binding?: Binding
-  select: (part: Part, projectRoot?: string) => void
+  revision?: boolean
+  select: (part: Part, projectRoot: string) => void
 }
 
-export function usePartPicker({ binding, select }: PickerProps) {
+export function usePartPicker({
+  binding,
+  revision = false,
+  select,
+}: PickerProps) {
   useSignals()
   const app = useApp()
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const task = useRef<AbortController | undefined>(undefined)
-  useEffect(() => () => task.current?.abort(), [])
-  const project = binding?.opening.project.value
+  const opening = binding?.opening
+  const project = opening?.project.value
   const root = project?.contents.path
-  const paths = new Map<string, string>()
+  const current = binding?.activePath
   const session = app.registry.optional(projectSessionService)
-  if (root && binding && session?.currentSession.value === binding.opening) {
+  const tabs = app.registry.optional(workspaceTabsService)
+  const factory = app.registry.optional(factoryService)
+  const state = factory?.value
+  const account = state && 'account' in state ? state.account : undefined
+  const paths = new Map<string, string>()
+  const pdfs: string[] = []
+  if (root && opening && session?.currentSession.value === opening) {
     for (const entry of session.listFiles()) {
       const relative = getRelativePathIfContained(root, entry.path)?.replaceAll(
         '\\',
         '/'
       )
       if (
-        relative &&
-        partExtension.test(relative) &&
-        entry.metadata?.type !== 'symlink' &&
-        !/(^|\/)\./.test(relative)
+        !relative ||
+        entry.metadata?.type === 'symlink' ||
+        /(^|\/)\./.test(relative)
       )
-        paths.set(relative, entry.path)
+        continue
+      if (isProjectPdf(relative)) pdfs.push(relative)
+      if (partExtension.test(relative)) paths.set(relative, entry.path)
     }
   }
-  const current = binding?.activePath
   const selected = current && paths.has(current) ? current : undefined
-  async function prepare(
-    source: string,
-    entry: string,
-    read: (path: string) => Promise<Blob | undefined>,
-    projectRoot?: string
-  ) {
-    task.current?.abort()
+  const isStep = !!current && stepExtension.test(current)
+  const scope = useMemo(
+    () => ({ opening, selected, account, revision }),
+    [opening, selected, account, revision]
+  )
+  const [status, setStatus] = useState<{
+    scope: typeof scope
+    busy: boolean
+    error?: string
+  }>()
+  const task = useRef<{ scope: typeof scope; controller: AbortController }>(
+    undefined
+  )
+  useLayoutEffect(
+    () => () => {
+      if (task.current?.scope === scope) task.current.controller.abort()
+    },
+    [scope]
+  )
+  const selectedStatus = status?.scope === scope ? status : undefined
+  const busy = selectedStatus?.busy ?? false
+
+  async function chooseProjectPart() {
+    if (!opening || !selected || !root || !project || busy) return
+    task.current?.controller.abort()
     const controller = new AbortController()
-    task.current = controller
-    setBusy(true)
-    setError('')
+    task.current = { scope, controller }
+    setStatus({ scope, busy: true })
+    const tabId = tabs?.activeId.peek()
+    const signal = AbortSignal.any([
+      controller.signal,
+      opening.signal,
+      ...(account ? [account.lifetime] : []),
+    ])
+    const id = project.storage?.projectId
+
+    let error: string | undefined
     try {
-      const result = await capturePart(
-        source,
-        entry,
-        (path) => {
-          controller.signal.throwIfAborted()
-          return read(path)
-        },
-        async (data) => readImports(await app.wasmPromise)(data)
+      signal.throwIfAborted()
+      if (id && !account) {
+        error = 'Sign in to use a saved project.'
+        return
+      }
+      const result =
+        id && account
+          ? await savedPart(
+              account.clientFor(signal),
+              account.orgId,
+              id,
+              root,
+              selected,
+              revision
+            )
+          : await capturePart(
+              project.metadata.title,
+              selected,
+              async (name) => {
+                signal.throwIfAborted()
+                const absolute = paths.get(name)
+                if (!absolute) return
+                await assertProjectPathWithoutSymlinks(
+                  app.fileOperations,
+                  root,
+                  absolute
+                )
+                signal.throwIfAborted()
+                return new Blob([(await opening.files.readBytes(name)).slice()])
+              },
+              async (data) => readImports(await app.wasmPromise)(data),
+              { root, pdfs }
+            )
+      if (signal.aborted) return
+      const tab = tabs?.items.peek().find((item) => item.id === tabId)
+      if (
+        session?.currentSession.peek() !== opening ||
+        opening.project.peek().contents.path !== root ||
+        opening.project.peek().storage?.projectId !== id ||
+        factory?.peek() !== state ||
+        (tabs &&
+          (tabs.activeId.peek() !== tabId ||
+            tab?.scope !== 'file' ||
+            tab.opening !== opening ||
+            tab.file !== selected))
       )
-      if (controller.signal.aborted || binding?.opening.signal.aborted) return
-      if (result instanceof Error) setError(result.message)
-      else select(result, projectRoot)
+        error = 'The model or quote changed. Try again.'
+      else if (result instanceof Error) error = result.message
+      else select(result, root)
     } catch {
-      if (!controller.signal.aborted)
-        setError(
-          'Could not read the part. Check your files and reopen the project.'
-        )
+      error =
+        'Could not read the part. Check your files and reopen the project.'
     } finally {
-      if (!controller.signal.aborted) setBusy(false)
+      if (!controller.signal.aborted)
+        setStatus({
+          scope,
+          busy: false,
+          error: signal.aborted ? undefined : error,
+        })
     }
   }
-  function chooseFile(files: FileList | null) {
-    if (busy) return
-    if (!files || files.length !== 1) {
-      setError(
-        'Choose one model file. For a KCL assembly with imports, open its project instead.'
-      )
-      return
-    }
-    const file = files[0]
-    void prepare('Selected file', file.name, async (path) =>
-      path === file.name ? new Blob([await file.arrayBuffer()]) : undefined
-    )
-  }
-  function chooseProjectPart() {
-    if (!binding || !selected || !root || !project) return
-    const { opening } = binding
-    const working = new Map<string, string>()
-    const editors = app.registry.required(editorsService)
-    for (const editor of editors.editors.peek()) {
-      const src = editor.src.peek()
-      if (editors.openingFor(editor) === opening && src && /\.kcl$/i.test(src))
-        working.set(src, editor.contents.peek())
-    }
-    void prepare(
-      project.metadata.title,
-      selected,
-      async (name) => {
-        const absolute = paths.get(name)
-        if (!absolute) return
-        opening.signal.throwIfAborted()
-        await assertProjectPathWithoutSymlinks(
-          app.fileOperations,
-          root,
-          absolute
-        )
-        const text = working.get(absolute)
-        return new Blob([text ?? (await opening.files.readBytes(name)).slice()])
-      },
-      root
-    )
-  }
+
   return {
     selected,
     chooseProjectPart,
-    chooseFile,
+    isStep,
     busy,
-    error,
+    error: selectedStatus?.error,
     project,
     hasParts: paths.size > 0,
   }
 }
 
-export function PartPicker({ binding, select }: PickerProps) {
+export function PartPicker({
+  action = 'Use this model',
+  ...props
+}: PickerProps & { action?: string }) {
   const {
     selected,
     chooseProjectPart,
-    chooseFile,
     busy,
     error,
     project,
     hasParts,
-  } = usePartPicker({ binding, select })
+    isStep,
+  } = usePartPicker(props)
   return (
     <div className={styles.sections}>
-      {binding && (
-        <section className={styles.stack}>
-          <h3 className={styles.caption}>{project?.metadata.title}</h3>
-          {selected ? (
-            <>
-              <div className={styles.row}>
-                <CustomIcon
-                  name="model"
-                  className="h-5 w-5 shrink-0 text-primary"
-                  aria-hidden
-                />
-                <span className="min-w-0">{selected}</span>
-              </div>
-              <span className="text-xs text-2">
-                Use a part or assembly. The copy includes your current edits and
-                imports.
-              </span>
-              <ActionButton
-                Element="button"
-                variant="primary"
-                type="button"
-                disabled={busy}
-                onClick={chooseProjectPart}
-              >
-                Use this model
-              </ActionButton>
-            </>
-          ) : (
-            <span className="text-2">
-              {hasParts
-                ? 'Select a KCL or STEP model in Project Files.'
-                : 'This project has no KCL or STEP files.'}
-            </span>
-          )}
-        </section>
-      )}
-      <PartDropzone
-        chooseFile={chooseFile}
-        busy={busy}
-        secondary={!!selected}
-      />
-      {busy && <div role="status">Reading part…</div>}
-      {error && <div role="alert">{error}</div>}
-    </div>
-  )
-}
-
-export function PartDropzone({
-  chooseFile,
-  busy,
-  secondary,
-  compact,
-}: {
-  chooseFile: (files: FileList | null) => void
-  busy: boolean
-  secondary?: boolean
-  compact?: boolean
-}) {
-  const [dragging, setDragging] = useState(false)
-  const input = useRef<HTMLInputElement>(null)
-  return (
-    <div
-      className={compact ? styles.quickDrop : styles.drop}
-      data-dragging={dragging}
-      onDragOver={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        event.dataTransfer.dropEffect = 'copy'
-        setDragging(true)
-      }}
-      onDragLeave={(event) => {
-        if (
-          !(
-            event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget)
-          )
-        )
-          setDragging(false)
-      }}
-      onDrop={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        setDragging(false)
-        chooseFile(event.dataTransfer.files)
-      }}
-    >
-      {compact ? (
-        <span>
-          <strong>Drop a model</strong>
-          <span className="block text-xs text-2">STEP or standalone KCL</span>
-        </span>
-      ) : (
-        <>
-          <CustomIcon name="import" className="size-10 text-2" aria-hidden />
-          <div>
-            <h3 className={styles.caption}>Drop a part or assembly here</h3>
-            <div className="mt-1 text-xs text-2">
-              STEP, STP or standalone KCL.
-              <br />
-              For KCL with imports, open the project.
+      <section className={styles.stack}>
+        {project && (
+          <h3 className={styles.caption}>{project.metadata.title}</h3>
+        )}
+        {selected ? (
+          <>
+            <div className={styles.row}>
+              <CustomIcon
+                name="model"
+                className="h-5 w-5 shrink-0 text-primary"
+                aria-hidden
+              />
+              <span className="min-w-0 break-all">{selected}</span>
             </div>
-          </div>
-        </>
+            <span className="text-xs text-2">
+              Use a model with one solid body. Only saved files are included.
+            </span>
+            <ActionButton
+              Element="button"
+              variant="primary"
+              type="button"
+              disabled={busy}
+              onClick={() => void chooseProjectPart()}
+            >
+              {action}
+            </ActionButton>
+          </>
+        ) : (
+          <>
+            <span className="text-2">
+              {!project
+                ? 'Open a project from Libraries and select a KCL model in Project Files.'
+                : hasParts
+                  ? 'Select a KCL model in Project Files.'
+                  : 'Open a project with the KCL model you want to quote.'}
+            </span>
+            {isStep ? <StepUploadHelp /> : <FileUploadHelp />}
+          </>
+        )}
+      </section>
+      {busy && <output>Reading part…</output>}
+      {error && (
+        <div role="alert">
+          <ModelError message={error} />
+        </div>
       )}
-      <input
-        hidden
-        ref={input}
-        type="file"
-        aria-label="Part file"
-        accept=".step,.stp,.kcl"
-        onChange={(event) => {
-          chooseFile(event.target.files)
-          event.target.value = ''
-        }}
-      />
-      <button
-        className={
-          compact
-            ? styles.secondary
-            : getActionButtonClasses({
-                variant: secondary ? 'secondary' : 'primary',
-              })
-        }
-        type="button"
-        disabled={busy}
-        onClick={() => input.current?.click()}
-      >
-        Choose file
-      </button>
     </div>
   )
 }

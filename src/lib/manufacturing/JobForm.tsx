@@ -1,7 +1,35 @@
 import { ActionButton } from '@src/components/ActionButton'
+import { CustomIcon } from '@src/components/CustomIcon'
+import { editorsService } from '@src/lib/editors/registry/contract'
+import { editorSaveService } from '@src/lib/save/registry/contract'
+import { workspaceTabsService } from '@src/lib/workspaces/registry/contract'
+import type { WorkspaceTab } from '@src/lib/workspaces/tabs'
+import { CloudQuoteDialog } from '@src/lib/manufacturing/CloudQuoteDialog'
+import toast from 'react-hot-toast'
+import {
+  projectSessionService,
+  type OpenProjectSession,
+} from '@src/lib/projectSession/next/contract'
+import { projectWorkspaceHref } from '@src/lib/workspaces/tabs'
+import { routerService } from '@src/registry/contracts/router'
+import { openNewTab } from '@src/lib/workspaces/tabTransition'
+import { ModelError, UploadPortal } from '@src/lib/manufacturing/Portal'
+import { checkBodies } from '@src/lib/manufacturing/bodyCheck'
+import { useApp } from '@src/lib/boot'
+import {
+  type LocalCopy,
+  type LibraryChoice,
+  moveReviewedProject,
+  reviewCopy,
+  reviewDestination,
+  saveCopy,
+} from '@src/lib/manufacturing/project'
 import { useSignals } from '@preact/signals-react/runtime'
-import { useEffect, useState, type ChangeEvent } from 'react'
-import type { FactoryAccount } from '@src/lib/manufacturing/account'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import type {
+  FactoryAccount,
+  FactoryDraft,
+} from '@src/lib/manufacturing/account'
 import {
   completeAddress,
   type Catalog,
@@ -10,7 +38,13 @@ import {
   type Order,
   type Outcome,
 } from '@src/lib/manufacturing/api'
-import type { Part } from '@src/lib/manufacturing/part'
+import {
+  needsCloudLibrary,
+  type Part,
+  type Drawing,
+} from '@src/lib/manufacturing/part'
+import { isErr } from '@src/lib/trap'
+import { isArray } from '@src/lib/utils'
 import styles from './Factory.module.css'
 
 function addressLabel({ contact, postal }: Delivery) {
@@ -30,9 +64,10 @@ function addressLabel({ contact, postal }: Delivery) {
 }
 
 // The same draft can be visible in more than one Area.
-function draftFields(account: FactoryAccount) {
+function draftFields(account: FactoryAccount, prefix = '') {
   const values = account.draft.value.fields
-  function input(name: string, fallback = '') {
+  function input(key: string, fallback = '') {
+    const name = prefix + key
     return {
       name,
       value: values?.[name] ?? fallback,
@@ -48,6 +83,7 @@ function draftFields(account: FactoryAccount) {
               ? 'on'
               : ''
             : field.value
+        if (account.pending.peek()) return
         const draft = account.draft.peek()
         account.draft.value = {
           ...draft,
@@ -216,118 +252,380 @@ export function Specifications({
   )
 }
 
-function Details({ catalog, input }: DetailProps) {
-  return (
-    <>
-      <section className={styles.stack}>
-        <h3 className={styles.caption}>Specifications</h3>
-        <div className={styles.specifications}>
-          <Specifications catalog={catalog} input={input} />
-          <label>
-            Notes (optional)
-            <textarea
-              {...input('notes')}
-              rows={1}
-              placeholder="Tolerances, special requests…"
-            />
-          </label>
-        </div>
-      </section>
-      <DeliveryFields catalog={catalog} input={input} />
-    </>
-  )
-}
-
 function reviewOrder(
-  part: Part,
+  parts: Part[],
   catalog: Catalog,
-  form: FormData
+  form: FormData,
+  jobId?: string
 ): Order | Error {
   const field = (key: string) => String(form.get(key) ?? '').trim()
   const revision = field('revision')
-  const delivery = revision
-    ? catalog.addresses.find((item) => item.revision_id === revision)
-    : {
-        contact: {
-          recipient: field('recipient'),
-          phone: field('phone'),
-          company: field('company'),
-        },
-        postal: {
-          street1: field('street1'),
-          street2: field('street2'),
-          city: field('city'),
-          state: field('state').toUpperCase(),
-          zip: field('zip'),
-          country: 'US',
-        },
-      }
-  if (!delivery || !completeAddress(delivery))
+  const delivery = jobId
+    ? undefined
+    : revision
+      ? catalog.addresses.find((item) => item.revision_id === revision)
+      : {
+          contact: {
+            recipient: field('recipient'),
+            phone: field('phone'),
+            company: field('company'),
+          },
+          postal: {
+            street1: field('street1'),
+            street2: field('street2'),
+            city: field('city'),
+            state: field('state').toUpperCase(),
+            zip: field('zip'),
+            country: 'US',
+          },
+        }
+  if (!jobId && (!delivery || !completeAddress(delivery)))
     return new Error('Enter the delivery address, recipient and phone number.')
-  const quantity = Number(field('quantity'))
-  if (!Number.isSafeInteger(quantity) || quantity < 1)
-    return new Error('Quantity must be a positive whole number.')
-  const material = field('material')
-  const finish = field('finish')
-  if (
-    !catalog.materials.includes(material) ||
-    !catalog.finishes.includes(finish)
-  )
-    return new Error('Select a material and finish from the Factory catalog.')
-  return {
-    part,
-    delivery,
-    material,
-    finish,
-    quantity,
-    notes: field('notes'),
-    expedited: form.has('expedited'),
+  const lines = []
+  for (const part of parts) {
+    const spec = (key: string) => field(part.entry + ':' + key)
+    const quantity = Number(spec('quantity'))
+    if (!Number.isSafeInteger(quantity) || quantity < 1)
+      return new Error('Quantity must be a positive whole number.')
+    const material = spec('material')
+    const finish = spec('finish')
+    if (
+      !catalog.materials.includes(material) ||
+      !catalog.finishes.includes(finish)
+    )
+      return new Error(
+        'Select a material and finish from the Zoo Manufacturing catalog.'
+      )
+    lines.push({ part, material, finish, quantity, notes: spec('notes') })
   }
+  return { lines, jobId, delivery, expedited: form.has('expedited') }
+}
+
+function revealError(element: HTMLDivElement | null) {
+  element?.scrollIntoView({ block: 'nearest' })
+}
+
+type CloudReview = {
+  draft: FactoryDraft
+  opening: OpenProjectSession
+  order: Order
+  choice: LibraryChoice | LocalCopy
+  fileCount: number
+  tab?: WorkspaceTab
 }
 
 export function JobForm({
-  part,
+  parts,
   account,
+  change,
+  opening: boundOpening,
   order,
   review,
   finish,
 }: {
-  part: Part
+  parts: Part[]
   account: FactoryAccount
+  change: (index: number) => void
+  opening?: OpenProjectSession
   order?: Order
   review: (order?: Order) => void
   finish: (result: Extract<Outcome, { kind: 'submitted' }>) => void
 }) {
   useSignals()
+  const [cloudReview, setCloudReview] = useState<CloudReview>()
   const [catalog, setCatalog] = useState<Catalog>()
   const [error, setError] = useState('')
   const [attempt, reload] = useState(0)
+  const copyHandoff = useRef<{
+    opening: OpenProjectSession
+    tab: WorkspaceTab
+    id: string
+  }>(null)
+  const app = useApp()
   const pending = account.pending.value
+  const draft = account.draft.value
+  const quote = cloudReview?.draft === draft ? cloudReview : undefined
+  const source = parts[0].project
+  const needsLibrary = needsCloudLibrary(parts[0])
+  const drawingPending = parts.some((part) =>
+    part.drawings?.some((file) => file.pending)
+  )
+  const sessions = app.registry.optional(projectSessionService)
+  const tabs = app.registry.optional(workspaceTabsService)
+
+  function activeTab() {
+    return tabs?.items.value.find((tab) => tab.id === tabs.activeId.value)
+  }
+
+  function isCurrentOpening(opening: OpenProjectSession) {
+    return (
+      !opening.signal.aborted &&
+      app.registry.optional(projectSessionService) === sessions &&
+      sessions?.currentSession.value === opening
+    )
+  }
+
+  function copyProblem(opening: OpenProjectSession, tab?: WorkspaceTab) {
+    if (
+      !isCurrentOpening(opening) ||
+      !tabs ||
+      app.registry.optional(workspaceTabsService) !== tabs ||
+      !tab ||
+      tab.scope === 'global' ||
+      tab.opening !== opening ||
+      activeTab() !== tab
+    )
+      return 'Return to the original local project tab and review the job again.'
+    const editors = app.registry.optional(editorsService)
+    const save = app.registry.optional(editorSaveService)
+    if (!editors || !save)
+      return 'Could not check for unsaved edits. Reopen the local project and try again.'
+    const unsaved = editors.editors.value.some((editor) => {
+      if (editors.openingFor(editor) !== opening) return false
+      const state = save.state(editor).value
+      return state.dirty || state.saving
+    })
+    if (unsaved)
+      return 'Save your local changes and wait for saving to finish before continuing.'
+  }
+
+  async function openCloudProject(id: string) {
+    const href = projectWorkspaceHref(
+      { scope: 'project', project: { kind: 'cloud', id } },
+      'manufacture-project'
+    )
+    try {
+      await openNewTab(
+        tabs,
+        app.registry.required(routerService).navigate,
+        href
+      )
+    } catch {
+      setError('The project is saved. Find it in your Zoo Cloud library.')
+    }
+  }
+
+  function updateParts(next: Part[]) {
+    if (account.draft.peek() !== draft || account.pending.peek()) return
+    account.draft.value = { ...draft, parts: next }
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     setError('')
     account
-      .catalog(controller.signal)
+      .catalog(controller.signal, !draft.jobId)
       .then((result) => {
         if (controller.signal.aborted) return
         if (!result.materials.length || !result.finishes.length)
-          setError('Factory has no available material or finish options.')
+          setError(
+            'Zoo Manufacturing has no available material or finish options.'
+          )
         else setCatalog(result)
       })
       .catch(() => {
         if (!controller.signal.aborted)
-          setError('Could not load Factory options. Check your connection.')
+          setError(
+            'Could not load Zoo Manufacturing options. Check your connection.'
+          )
       })
     return () => controller.abort()
-  }, [account, attempt])
+  }, [account, attempt, draft.jobId])
 
-  async function confirm(snapshot: Order) {
+  async function prepareReview(result: Order) {
+    if (
+      account.lifetime.aborted ||
+      account.pending.peek() ||
+      account.draft.peek() !== draft ||
+      drawingPending
+    )
+      return
+    const opening = boundOpening ?? sessions?.currentSession.peek()
+    const tab = activeTab()
+    const sourceMatches = () =>
+      opening &&
+      isCurrentOpening(opening) &&
+      opening.project.peek().contents.path === source.root &&
+      opening.project.peek().storage?.projectId === source.id
+    const originalProject =
+      'Return to the original project and review the job again.'
+    if (needsLibrary && (!opening || !sourceMatches())) {
+      setError(originalProject)
+      return
+    }
+    if (!source.id && opening) {
+      const issue = copyProblem(opening, tab)
+      if (issue) {
+        setError(issue)
+        return
+      }
+    }
+    account.pending.value = true
+    try {
+      const client = account.clientFor(account.lifetime)
+      const issue = await checkBodies(app, client, parts, account.lifetime)
+      if (account.lifetime.aborted || account.draft.peek() !== draft) return
+      if (issue) {
+        setError(issue.message)
+        return
+      }
+      if (!needsLibrary) {
+        review(result)
+        return
+      }
+      if (!opening || !sourceMatches()) {
+        setError(originalProject)
+        return
+      }
+      const choice = source.id
+        ? await reviewDestination(client, account.orgId)
+        : await reviewCopy(app, client, account.orgId, parts, source.root)
+      if (account.lifetime.aborted || account.draft.peek() !== draft) return
+      if (isErr(choice)) {
+        setError(choice.message)
+        return
+      }
+      if (!sourceMatches()) {
+        setError(originalProject)
+        return
+      }
+      if (!source.id) {
+        const issue = copyProblem(opening, tab)
+        if (issue) {
+          setError(issue)
+          return
+        }
+      }
+      const fileCount =
+        'files' in choice && isArray(choice.files)
+          ? choice.files.length
+          : source.fileCount
+      if (!fileCount) {
+        setError('Reopen the project to check the files before submitting.')
+        return
+      }
+      setCloudReview({ draft, order: result, choice, opening, fileCount, tab })
+    } catch {
+      setError(
+        'Could not read the saved project and Zoo Cloud libraries. Check your files and try again.'
+      )
+    } finally {
+      account.pending.value = false
+    }
+  }
+
+  async function submitCloudQuote(libraryId?: string) {
+    if (!quote || account.pending.peek() || account.lifetime.aborted) return
+    const { choice, opening, tab } = quote
+    const current = () =>
+      !account.lifetime.aborted && account.draft.peek() === quote.draft
+    if (!current() || !isCurrentOpening(opening)) {
+      setError('Return to the original project and review the job again.')
+      return
+    }
+    if ('files' in choice) {
+      const issue = copyProblem(opening, tab)
+      if (issue) {
+        setError(issue)
+        return
+      }
+    }
+    if (
+      account.org &&
+      !choice.libraries.some((library) => library.id === libraryId)
+    ) {
+      setError('Choose an organization library.')
+      return
+    }
+
     setError('')
+    account.pending.value = true
+    let saved: Order | Error | 'uncertain'
+    try {
+      saved =
+        'files' in choice
+          ? await saveCopy(
+              app,
+              account.clientFor(account.lifetime),
+              account.orgId,
+              quote.order,
+              { ...choice, libraryId },
+              () => current() && !copyProblem(opening, tab)
+            )
+          : await moveReviewedProject(
+              app,
+              account,
+              quote.order,
+              { ...choice, libraryId },
+              () => current() && isCurrentOpening(opening)
+            )
+    } catch {
+      setError(
+        'Could not verify the project and library. No job was submitted.'
+      )
+      return
+    } finally {
+      account.pending.value = false
+    }
+    if (!current()) return
+    if (saved === 'uncertain') {
+      account.draft.value = { ...quote.draft, copyUncertain: true }
+      return
+    }
+    if (isErr(saved)) {
+      setError(saved.message)
+      return
+    }
+
+    // A job retry uses the acknowledged project without repeating the copy or move.
+    review(saved)
+    setCloudReview(undefined)
+    const id = saved.lines[0].part.project.id
+    if ('files' in choice && id && tab)
+      copyHandoff.current = { opening, tab, id }
+    if (
+      !isCurrentOpening(opening) ||
+      ('files' in choice && copyProblem(opening, tab))
+    ) {
+      setError(
+        'Your project is in Zoo Cloud. Open it to finish submitting your job.'
+      )
+      return
+    }
+    await submitPrepared(saved)
+  }
+
+  async function submitPrepared(snapshot: Order) {
+    setError('')
+    if (
+      account.draft.peek().order !== snapshot ||
+      account.pending.peek() ||
+      account.lifetime.aborted
+    )
+      return
     const result = await account.submit(snapshot)
-    if (result.kind === 'submitted') finish(result)
+    if (account.lifetime.aborted || account.draft.peek().order !== snapshot)
+      return
+    if (result.kind === 'submitted') {
+      finish(result)
+      const copy = copyHandoff.current
+      if (copy && snapshot.lines[0].part.project.id === copy.id) {
+        if (copyProblem(copy.opening, copy.tab)) return
+        try {
+          await tabs?.openProject(
+            { remoteProjectId: copy.id },
+            'manufacture-project'
+          )
+        } catch {
+          toast.error(
+            'The quote was requested. Open the cloud project from the job receipt.'
+          )
+        }
+      }
+    }
     if (result.kind === 'rejected') {
-      // Reuse a one-time destination if only the Factory request was rejected.
-      if (result.revision)
+      // Reuse a one-time destination if only the job request was rejected.
+      if (result.revision && snapshot.delivery)
         review({
           ...snapshot,
           delivery: { ...snapshot.delivery, revision_id: result.revision },
@@ -335,6 +633,25 @@ export function JobForm({
       setError(result.message)
     }
   }
+
+  const destination = order?.lines[0].part.project
+  const targetId = destination?.destinationLibrary ? destination.id : undefined
+  const preparedProjectIsOpen = () => {
+    const session = sessions?.currentSession.value
+    return (
+      session &&
+      isCurrentOpening(session) &&
+      session.project.value.storage?.projectId === targetId
+    )
+  }
+  const needsOpen =
+    !!targetId &&
+    !preparedProjectIsOpen() &&
+    !(
+      copyHandoff.current?.id === targetId &&
+      !copyProblem(copyHandoff.current.opening, copyHandoff.current.tab)
+    )
+
   return (
     <div className={styles.sections}>
       {!catalog &&
@@ -348,67 +665,213 @@ export function JobForm({
             Reload options
           </ActionButton>
         ) : (
-          <p role="status">Loading Factory options…</p>
+          <p role="status">Loading Zoo Manufacturing options…</p>
         ))}
-      {catalog && (
+      {!order && (
         <form
-          hidden={!!order}
           onSubmit={(event) => {
             event.preventDefault()
+            if (!catalog) return
             const result = reviewOrder(
-              part,
+              parts,
               catalog,
-              new FormData(event.currentTarget)
+              new FormData(event.currentTarget),
+              draft.jobId
             )
-            if (result instanceof Error) {
+            if (isErr(result)) {
               setError(result.message)
               return
             }
             setError('')
-            review(result)
+            void prepareReview(result)
           }}
         >
-          <div className={styles.sections}>
-            <Details catalog={catalog} input={draftFields(account)} />
-            <div className={styles.actions}>
+          <fieldset className={styles.formFields} disabled={pending}>
+            {parts.map((part, index) => {
+              const input = draftFields(account, part.entry + ':')
+              return (
+                <section className={styles.stack} key={part.entry}>
+                  <SelectedPart
+                    part={part}
+                    title={
+                      parts.length === 1
+                        ? 'Selected part'
+                        : 'Part ' + (index + 1)
+                    }
+                  />
+                  <div className={styles.partActions}>
+                    <ActionButton
+                      Element="button"
+                      type="button"
+                      variant="secondary"
+                      className={styles.changePart}
+                      onClick={() => change(index)}
+                    >
+                      <CustomIcon name="arrowLeft" aria-hidden />
+                      <span className="text-balance">
+                        Change part in step 1
+                      </span>
+                    </ActionButton>
+                    {parts.length > 1 && (
+                      <ActionButton
+                        Element="button"
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          updateParts(parts.filter((item) => item !== part))
+                        }
+                      >
+                        Remove part
+                      </ActionButton>
+                    )}
+                  </div>
+                  {catalog && (
+                    <>
+                      <h3 className={styles.caption}>Specifications</h3>
+                      <div className={styles.specifications}>
+                        <Specifications catalog={catalog} input={input} />
+                        <label>
+                          Notes (optional)
+                          <textarea
+                            {...input('notes')}
+                            rows={1}
+                            placeholder="Tolerances, special requests…"
+                          />
+                        </label>
+                      </div>
+                    </>
+                  )}
+                  <Drawings
+                    part={part}
+                    revision={!!draft.jobId}
+                    update={(drawings) =>
+                      updateParts(
+                        parts.map((item) =>
+                          item === part ? { ...item, drawings } : item
+                        )
+                      )
+                    }
+                  />
+                </section>
+              )
+            })}
+            {parts.length < 100 && (
               <ActionButton
                 Element="button"
-                type="submit"
-                variant="primary"
-                disabled={pending}
+                type="button"
+                variant="secondary"
+                className="self-start"
+                onClick={() => change(parts.length)}
               >
-                Review job
+                Add part
               </ActionButton>
-            </div>
-          </div>
+            )}
+            {catalog && !draft.jobId && (
+              <DeliveryFields catalog={catalog} input={draftFields(account)} />
+            )}
+            <p className="m-0 text-xs text-2">
+              Each part must have one solid body. Hidden solids count.
+            </p>
+            {source.transferToOrgId && (
+              <p className="m-0 text-xs text-2">
+                To keep your project personal, export the finished parts as STEP
+                and upload them through the <UploadPortal />. The job will still
+                belong to {account.owner}.
+              </p>
+            )}
+            {catalog && (
+              <div className={styles.actions}>
+                <ActionButton
+                  Element="button"
+                  type="submit"
+                  variant="primary"
+                  disabled={pending || drawingPending}
+                >
+                  {pending
+                    ? 'Preparing…'
+                    : needsLibrary
+                      ? 'Submit'
+                      : 'Review job'}
+                </ActionButton>
+              </div>
+            )}
+          </fieldset>
         </form>
       )}
       {order && (
         <>
+          {order.lines.map(
+            ({ part, material, finish, quantity, notes }, index) => (
+              <section className={styles.stack} key={part.entry}>
+                <SelectedPart
+                  part={part}
+                  title={
+                    order.lines.length === 1
+                      ? 'Selected part'
+                      : 'Part ' + (index + 1)
+                  }
+                />
+                <dl className={styles.review}>
+                  <dt>Material</dt>
+                  <dd>{material}</dd>
+                  <dt>Finish</dt>
+                  <dd>{finish}</dd>
+                  <dt>Quantity</dt>
+                  <dd>{quantity}</dd>
+                  {notes && (
+                    <>
+                      <dt>Notes</dt>
+                      <dd>{notes}</dd>
+                    </>
+                  )}
+                  {!!part.drawings?.length && (
+                    <>
+                      <dt>Supporting PDFs</dt>
+                      <dd>
+                        <ul className="m-0 list-none space-y-1 p-0">
+                          {part.drawings.map((file) => (
+                            <li key={JSON.stringify([file.path, file.version])}>
+                              {file.path}
+                              {file.version && (
+                                <span className="block text-xs text-2">
+                                  Saved version {file.version}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </dd>
+                    </>
+                  )}
+                </dl>
+              </section>
+            )
+          )}
           <dl className={styles.review}>
             <dt>Account</dt>
             <dd>{account.owner}</dd>
-            <dt>Material</dt>
-            <dd>{order.material}</dd>
-            <dt>Finish</dt>
-            <dd>{order.finish}</dd>
-            <dt>Quantity</dt>
-            <dd>{order.quantity}</dd>
-            {order.notes && (
+            {order.delivery && (
               <>
-                <dt>Notes</dt>
-                <dd>{order.notes}</dd>
+                <dt>Delivery</dt>
+                <dd>{addressLabel(order.delivery)}</dd>
+                <dt>Shipping</dt>
+                <dd>{order.expedited ? 'Expedited' : 'Standard'}</dd>
               </>
             )}
-            <dt>Delivery</dt>
-            <dd>{addressLabel(order.delivery)}</dd>
-            <dt>Shipping</dt>
-            <dd>{order.expedited ? 'Expedited' : 'Standard'}</dd>
+            {destination?.destinationLibrary && (
+              <>
+                <dt>Library</dt>
+                <dd>{destination.destinationLibrary}</dd>
+              </>
+            )}
           </dl>
           <p className="m-0 text-xs text-2">
-            Factory will receive a copy of the listed files and your delivery
-            details for a quote. You can review the quote before placing an
-            order.
+            {order.jobId
+              ? 'Submitting this revision invalidates existing quotes. Your delivery details stay the same.'
+              : needsOpen
+                ? 'Open the cloud project to finish submitting your job.'
+                : 'Zoo Manufacturing will use the listed saved files and delivery details to prepare a quote. You can review the quote before placing an order.'}
           </p>
           <div className={styles.actions}>
             <ActionButton
@@ -427,15 +890,283 @@ export function JobForm({
               Element="button"
               type="button"
               variant="primary"
-              disabled={pending}
-              onClick={() => void confirm(order)}
+              disabled={pending || drawingPending}
+              onClick={() => {
+                if (targetId && !preparedProjectIsOpen()) {
+                  const copy = copyHandoff.current
+                  if (
+                    copy?.id !== targetId ||
+                    copyProblem(copy.opening, copy.tab)
+                  ) {
+                    void openCloudProject(targetId)
+                    return
+                  }
+                }
+                void submitPrepared(order)
+              }}
             >
-              {pending ? 'Submitting…' : 'Confirm and submit'}
+              {needsOpen
+                ? 'Open cloud project'
+                : pending
+                  ? 'Submitting…'
+                  : order.jobId
+                    ? 'Submit revision'
+                    : 'Confirm and submit'}
             </ActionButton>
           </div>
         </>
       )}
-      {error && <div role="alert">{error}</div>}
+      {quote ? (
+        <CloudQuoteDialog
+          owner={account.owner}
+          org={account.org}
+          moving={!('files' in quote.choice)}
+          fileCount={quote.fileCount}
+          libraries={quote.choice.libraries}
+          pending={pending}
+          error={error}
+          onCancel={() => {
+            if (account.pending.peek()) return
+            setError('')
+            setCloudReview(undefined)
+          }}
+          onConfirm={(libraryId) => void submitCloudQuote(libraryId)}
+        />
+      ) : (
+        error && (
+          <div role="alert" ref={revealError}>
+            <ModelError message={error} />
+          </div>
+        )
+      )}
     </div>
+  )
+}
+
+function PartFile({ name, size }: { name: string; size?: number }) {
+  return (
+    <div className={styles.file}>
+      <CustomIcon name="model" className="size-5 shrink-0 text-2" aria-hidden />
+      <span className="min-w-0 flex-1">{name}</span>
+      {size !== undefined && (
+        <span className={styles.fileSize}>{size.toLocaleString()} bytes</span>
+      )}
+    </div>
+  )
+}
+
+function SelectedPart({ part, title }: { part: Part; title: string }) {
+  const [model, ...dependencies] = part.files
+  return (
+    <>
+      <div className={styles.selectedPart}>
+        <div className={styles.partHeader}>
+          <h3 className={styles.caption}>{title}</h3>
+          <span className="flex items-center gap-1 text-xs text-2">
+            <CustomIcon name="lockClosed" className="size-4" aria-hidden />
+            Read-only
+          </span>
+        </div>
+        <PartFile
+          name={part.entry}
+          size={model?.data.size ?? part.project.size}
+        />
+        <span className="text-xs text-2">
+          {part.source} ·{' '}
+          {part.project.transferToOrgId
+            ? 'Personal Cloud'
+            : part.project.id
+              ? 'Zoo Cloud'
+              : 'Local'}
+        </span>
+        {part.project.version && (
+          <span className="text-xs text-2">
+            Saved version {part.project.version}
+          </span>
+        )}
+      </div>
+      {dependencies.length > 0 && (
+        <div className={styles.selectedPart}>
+          <h3 className={styles.caption}>Included files</h3>
+          <p className="m-0 text-xs text-2">
+            These files support the model and won’t be quoted separately.
+          </p>
+          <ul
+            className="m-0 list-none space-y-1 p-0"
+            aria-label={'Dependencies of ' + part.entry}
+          >
+            {dependencies.map(({ path, data }) => (
+              <li key={path}>
+                <PartFile name={path} size={data.size} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  )
+}
+
+function availableDrawings(part: Part) {
+  return part.project.pdfs.filter(
+    (path) =>
+      !part.drawings?.some(
+        (drawing) =>
+          drawing.path === path && drawing.version === part.project.version
+      )
+  )
+}
+
+function Drawings({
+  part,
+  revision,
+  update,
+}: {
+  part: Part
+  revision: boolean
+  update: (files: Drawing[]) => void
+}) {
+  const drawings = part.drawings ?? []
+  const options = availableDrawings(part)
+  return (
+    <>
+      {drawings.map((file) => (
+        <div
+          className={styles.stack}
+          key={JSON.stringify([file.path, file.version])}
+        >
+          <div className={styles.partHeader}>
+            <span>
+              {file.path}
+              {file.version && (
+                <span className="block text-xs text-2">
+                  Saved version {file.version}
+                </span>
+              )}
+            </span>
+            {!file.pending && (
+              <ActionButton
+                Element="button"
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => update(drawings.filter((item) => item !== file))}
+              >
+                Remove PDF
+              </ActionButton>
+            )}
+          </div>
+          {file.pending && (
+            <DrawingDecision
+              revision={revision}
+              part={part}
+              file={file}
+              decide={(replacement) =>
+                update(
+                  drawings.flatMap((item) =>
+                    item !== file ? [item] : replacement ? [replacement] : []
+                  )
+                )
+              }
+            />
+          )}
+        </div>
+      ))}
+      {options.length > 0 && !drawings.some((file) => file.pending) && (
+        <label>
+          Supporting PDF
+          <select
+            value=""
+            onChange={(event) => {
+              const path = event.currentTarget.value
+              if (options.includes(path))
+                update([...drawings, { path, version: part.project.version }])
+            }}
+          >
+            <option value="">Choose a PDF</option>
+            {options.map((path) => (
+              <option key={path}>{path}</option>
+            ))}
+          </select>
+        </label>
+      )}
+    </>
+  )
+}
+
+function DrawingDecision({
+  revision,
+  part,
+  file,
+  decide,
+}: {
+  part: Part
+  file: Drawing
+  revision: boolean
+  decide: (file?: Drawing) => void
+}) {
+  const [replace, choose] = useState(false)
+  const choices = availableDrawings(part)
+  const canKeep = revision || file.version === part.project.version
+  return (
+    <section className={styles.stack}>
+      <strong>
+        {canKeep
+          ? 'Model changed. Does this drawing still apply?'
+          : 'Choose a PDF from the new saved version or remove the drawing.'}
+      </strong>
+      <div className={styles.actions}>
+        {canKeep && (
+          <ActionButton
+            Element="button"
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => decide({ ...file, pending: false })}
+          >
+            Keep
+          </ActionButton>
+        )}
+        <ActionButton
+          Element="button"
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => choose(!replace)}
+        >
+          Replace
+        </ActionButton>
+        <ActionButton
+          Element="button"
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => decide()}
+        >
+          Remove
+        </ActionButton>
+      </div>
+      {replace &&
+        (choices.length ? (
+          <label>
+            Replacement PDF
+            <select
+              value=""
+              onChange={(e) => {
+                const path = e.currentTarget.value
+                if (choices.includes(path))
+                  decide({ path, version: part.project.version })
+              }}
+            >
+              <option value="">Choose a saved PDF</option>
+              {choices.map((path) => (
+                <option key={path}>{path}</option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span>No other PDFs in this saved version.</span>
+        ))}
+    </section>
   )
 }

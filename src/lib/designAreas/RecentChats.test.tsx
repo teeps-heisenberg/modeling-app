@@ -11,7 +11,7 @@ import type { ContextType } from 'react'
 import { ProjectZookeeperContext } from '@src/lib/zookeeper/components/ProjectZookeeperContext'
 import { conversationKey } from '@src/lib/zookeeper/registry/contract'
 import { RecentChats } from '@src/lib/designAreas/RecentChats'
-import { signal } from '@preact/signals-core'
+import { computed, signal } from '@preact/signals-core'
 import { area, home, homeTools } from '@src/lib/workspaces/presets'
 import {
   createArrangement,
@@ -39,6 +39,10 @@ const chats = [{ key: 'a', projectName: 'Gear', label: 'Adjust teeth' }]
 const rows = signal(chats)
 const history = { hasMore: signal(true), loading: signal(false) }
 const active = signal(arrangement(home))
+const selection = computed(() => ({
+  workspace: active.value.definition,
+  arrangement: active.value,
+}))
 const navigate = vi.fn()
 
 vi.mock('@src/lib/boot', () => ({
@@ -51,7 +55,7 @@ vi.mock('@src/lib/boot', () => ({
       optional: (service: unknown) => {
         if (service === workspaceTabsService)
           return {
-            library: { active },
+            selection,
             items: signal([]),
             activeId: signal(undefined),
           }

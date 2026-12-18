@@ -234,7 +234,7 @@ test(
     const send = page.getByRole('button', { name: 'Send', exact: true })
     const title = page.getByTestId('cmd-bar-arg-value')
     await expect(
-      page.getByRole('searchbox', { name: 'Search recent chats' })
+      page.getByRole('heading', { name: 'No recent chats' })
     ).toBeVisible()
     await prompt.fill('Design a bracket with two holes')
     await send.click()
@@ -372,7 +372,7 @@ test(
 )
 
 test(
-  'Home keeps the picker after sending and Modeling locks the active project',
+  'Home keeps the picker after sending and Design locks the active project',
   { tag: ['@web', '@zookeeper'] },
   async ({ page }) => {
     const project = page.getByRole('combobox', { name: 'Project', exact: true })
@@ -390,7 +390,19 @@ test(
     ).toBeVisible()
     await project.press('Escape')
     await page.getByRole('combobox', { name: 'Workspace', exact: true }).click()
-    await page.getByRole('option', { name: 'Modeling', exact: true }).click()
+    for (const name of [
+      'Home',
+      'Design',
+      'Manufacture',
+      'Interface',
+      'Account',
+    ]) {
+      await expect(page.getByRole('option', { name, exact: true })).toHaveCount(
+        1
+      )
+    }
+    await page.getByRole('option', { name: 'Design', exact: true }).click()
+    await expect(page).toHaveURL(/workspace=modeling/)
     await expect(page.getByLabel('Project locked')).toBeVisible()
     await expect(project).toBeHidden()
     await prompt.fill('Unsent reply')
@@ -659,7 +671,7 @@ test(
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 1280, height: 440 })
     await expect(
-      page.getByRole('searchbox', { name: 'Search recent chats' })
+      page.getByRole('heading', { name: 'No recent chats' })
     ).toBeVisible()
     const prompt = page.getByRole('textbox', { name: 'Ask Zookeeper' })
     const list = page.getByRole('listbox', { name: 'Command completions' })
@@ -704,7 +716,7 @@ test(
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 1280, height: 800 })
     await expect(
-      page.getByRole('searchbox', { name: 'Search recent chats' })
+      page.getByRole('heading', { name: 'No recent chats' })
     ).toBeVisible()
     const prompt = page.getByRole('textbox', { name: 'Ask Zookeeper' })
     const list = page.getByRole('listbox', { name: 'Command completions' })

@@ -1,6 +1,7 @@
 import { ActionButton } from '@src/components/ActionButton'
 import { Dialog } from '@headlessui/react'
 import { useId, useRef, useState } from 'react'
+import { UploadPortal } from '@src/lib/manufacturing/Portal'
 import { CustomIcon } from '@src/components/CustomIcon'
 
 export function CloudQuoteDialog({
@@ -154,6 +155,13 @@ export function CloudQuoteDialog({
               )}
             </div>
 
+            {moving && (
+              <p className="mt-3 text-sm text-2">
+                To keep your project personal, export the finished parts as STEP
+                and upload them through the <UploadPortal />. The job will still
+                belong to {owner}.
+              </p>
+            )}
             <p className="mt-3">
               By hitting submit, you are requesting a quote, not placing an
               order.

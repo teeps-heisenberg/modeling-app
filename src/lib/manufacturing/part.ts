@@ -1,9 +1,15 @@
 import { posix } from '@chainner/node-path'
+import { isErr } from '@src/lib/trap'
 import * as Schema from 'effect/Schema'
 import { isSafeProjectArchivePath } from '@src/lib/cloudProjects/runtime/archiveContents'
 import { isExcludedProjectPath } from '@src/lib/cloudProjects/runtime/paths'
 import { ProjectFilePath } from '@src/lib/workspaces/scope'
 import type { ModuleType } from '@src/lib/wasm_lib_wrapper'
+
+export interface ModelFile {
+  path: string
+  size: number
+}
 
 export interface Drawing {
   pending?: boolean
@@ -40,7 +46,10 @@ export const foreignImportMessage =
 const projectOnly =
   'Add KCL files to a project and choose a model from Project Files. Use the Zoo Manufacturing web portal for STEP or STP files.'
 
-export function sameProject(a: Part['project'], b: Part['project']) {
+export function sameProject(
+  a: Part['project'],
+  b: Pick<Part['project'], 'root' | 'id'>
+) {
   return a.id === b.id && (!!a.id || a.root === b.root)
 }
 
@@ -106,7 +115,7 @@ export function readImports(wasm: ModuleType) {
     const { parse } = await import('@src/lang/wasm')
     const result = parse(await data.text(), wasm)
     if (
-      result instanceof Error ||
+      isErr(result) ||
       !result.program ||
       result.errors.length ||
       !result.program.body.length
@@ -151,7 +160,7 @@ export async function capturePart(
     if (!data.size) return new Error(path + ' is empty.')
     files.push({ path, data })
     const dependencies = await imports(data)
-    if (dependencies instanceof Error) return dependencies
+    if (isErr(dependencies)) return dependencies
     for (const name of dependencies) {
       if (posix.isAbsolute(name) || name.includes('\\'))
         return new Error('Imports must be relative to this project.')

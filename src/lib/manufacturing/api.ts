@@ -6,7 +6,11 @@ import type {
 } from '@kittycad/lib'
 import { addresses, ApiError, factory } from '@kittycad/lib'
 import { collectApiPages } from '@src/lib/apiPagination'
-import { selectionError, type Part } from '@src/lib/manufacturing/part'
+import {
+  selectionError,
+  type ModelFile,
+  type Part,
+} from '@src/lib/manufacturing/part'
 
 export type Delivery = {
   contact: AddressContact
@@ -23,6 +27,7 @@ export interface Line {
 }
 export interface Order {
   lines: Line[]
+  helpers?: ReadonlyMap<string, ModelFile[]>
   jobId?: string
   delivery?: Delivery
   expedited: boolean

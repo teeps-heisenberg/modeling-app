@@ -51,15 +51,20 @@ afterEach(async () => {
 
 function openBracket(
   projects: ReturnType<typeof createProjectSessionService>,
-  names: string[]
+  names: string[],
+  cloudProjectId?: string
 ) {
+  const root = cloudProjectId ? '/cloud/' + cloudProjectId : '/Bracket'
   return projects.openProject({
+    storage: cloudProjectId
+      ? { type: 'cloud', projectId: cloudProjectId }
+      : undefined,
     contents: {
       name: 'Bracket',
-      path: '/Bracket',
+      path: root,
       children: names.map((name) => ({
         name,
-        path: '/Bracket/' + name,
+        path: root + '/' + name,
         children: null,
       })),
     },
@@ -177,7 +182,10 @@ it('routes a KCL model that imports STEP to the portal without reading or select
 
 const options = { materials: ['6061 Aluminum'], finishes: ['As machined'] }
 
-async function makeFromDesign(activePath = 'flange.kcl') {
+async function makeFromDesign(
+  activePath = 'flange.kcl',
+  cloudProjectId?: string
+) {
   registry = new Registry()
   const account = createFactoryAccount('test', false, 'Personal')
   vi.spyOn(account, 'options').mockResolvedValue(options)
@@ -199,18 +207,23 @@ async function makeFromDesign(activePath = 'flange.kcl') {
     ]),
     provide(factoryService, signal({ account, generation: 1 })),
   ])
-  const opening = openBracket(projects, [
-    'main.kcl',
-    'flange.kcl',
-    'insert.kcl',
-    'insert.stp',
-  ])
+  const opening = openBracket(
+    projects,
+    ['main.kcl', 'flange.kcl', 'insert.kcl', 'insert.stp'],
+    cloudProjectId
+  )
+  const root = opening.project.peek().contents.path
   const tabs = registry.required(workspaceTabsService)
   function visit(path: string) {
     tabs.visitProject(
       {
         scope: 'file',
-        file: { project: { kind: 'local', path: '/Bracket' }, path },
+        file: {
+          project: cloudProjectId
+            ? { kind: 'cloud', id: cloudProjectId }
+            : { kind: 'local', path: root },
+          path,
+        },
       },
       opening,
       projects.retain,
@@ -237,7 +250,7 @@ async function makeFromDesign(activePath = 'flange.kcl') {
   const editor = requireSuccess(
     registry
       .required(editorsService)
-      .openEditor('/Bracket/flange.kcl', 'unsaved flange')
+      .openEditor(root + '/flange.kcl', 'unsaved flange')
   )
   const show = () => render(<MakePart binding={{ opening, activePath }} />)
   return { account, submit, visit, select, editor, show }
@@ -308,34 +321,54 @@ it('points a Design workspace STEP selection to the portal without preparing a d
   account.dispose()
 })
 
-it('preserves a different job until replacement is confirmed and restores it if navigation fails', async () => {
-  const { account, select, show } = await makeFromDesign()
-  const previous: FactoryDraft = {
-    projectRoot: '/Other',
-    parts: [
-      {
-        source: 'Other',
-        entry: 'insert.kcl',
-        files: [],
-        project: { root: '/Other', pdfs: [] },
-      },
-    ],
-    fields: { 'insert.kcl:quantity': '4' },
+const discardQuestion = 'Discard your unfinished manufacturing submission?'
+
+it.each([
+  { root: '/Designs/Other', entry: 'flange.kcl' },
+  { root: '/Bracket', entry: 'main.kcl' },
+])(
+  'requires confirmation to change from $root/$entry and restores the work if navigation fails',
+  async ({ root, entry }) => {
+    const { account, select, show } = await makeFromDesign()
+    const saved: FactoryDraft = {
+      projectRoot: root,
+      parts: [
+        {
+          source: 'Bracket',
+          entry,
+          files: [{ path: entry, data: new Blob(['saved model']) }],
+          project: { root, pdfs: [] },
+        },
+      ],
+      fields: { [entry + ':quantity']: '4' },
+    }
+    account.draft.value = saved
+    show()
+    const start = () =>
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Manufacture your design' })
+      )
+    start()
+    expect(screen.getByText(discardQuestion)).toBeVisible()
+    expect(select).not.toHaveBeenCalled()
+    expect(account.draft.peek()).toBe(saved)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
+    expect(screen.queryByText(discardQuestion)).toBeNull()
+    expect(account.draft.peek()).toBe(saved)
+    expect(select).not.toHaveBeenCalled()
+
+    start()
+    select.mockRejectedValueOnce(new Error('Navigation failed'))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Discard and continue' })
+    )
+    await screen.findByText(/Could not open Manufacture/)
+    expect(select).toHaveBeenCalledWith('manufacture-kcl')
+    expect(account.draft.peek()).toBe(saved)
+    account.dispose()
   }
-  account.draft.value = previous
-  show()
-  fireEvent.click(
-    screen.getByRole('button', { name: 'Manufacture your design' })
-  )
-  expect(select).not.toHaveBeenCalled()
-  expect(account.draft.peek()).toBe(previous)
-  select.mockRejectedValueOnce(new Error('Navigation failed'))
-  fireEvent.click(screen.getByRole('button', { name: 'Replace draft' }))
-  await screen.findByText(/Could not open Manufacture/)
-  expect(select).toHaveBeenCalledWith('manufacture-kcl')
-  expect(account.draft.peek()).toBe(previous)
-  account.dispose()
-})
+)
 
 it('does not replace the draft or navigate if the active file changes during capture', async () => {
   const { account, select, visit, show } = await makeFromDesign()
@@ -391,7 +424,7 @@ it('can retry options for the selected project KCL model', async () => {
   account.dispose()
 })
 
-it('continues a draft for the selected model without recapturing it or dropping its drawing', async () => {
+it('continues a single-part submission and applies spec changes without recapturing its model or drawing', async () => {
   const { account, select, show } = await makeFromDesign()
   const draft: FactoryDraft = {
     projectRoot: '/Bracket',
@@ -415,7 +448,9 @@ it('continues a draft for the selected model without recapturing it or dropping 
   fireEvent.change(screen.getByLabelText('Quantity'), {
     target: { value: '5' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Continue draft' }))
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Manufacture your design' })
+  )
   expect(select).toHaveBeenCalledWith('manufacture-kcl')
   expect(account.draft.peek().parts).toBe(draft.parts)
   expect(account.draft.peek().fields).toEqual({
@@ -427,47 +462,88 @@ it('continues a draft for the selected model without recapturing it or dropping 
 })
 
 it.each(['multipart', 'revision'])(
-  'keeps the %s draft intact when the selected KCL is already in it',
+  'opens the matching unfinished %s submission with its parts, specs and review unchanged',
   async (kind) => {
-    const { account, select, show } = await makeFromDesign()
-    const savedPart = (entry: string) => ({
-      source: 'Bracket',
-      entry,
-      files: [],
-      project: { root: '/Bracket', pdfs: [] },
+    const projectId = 'e41c9404-275d-4736-b6bf-6631eefad37c'
+    const previousVersion = 'ba39f87a-3e6e-4acf-93b4-0d9b93d87808'
+    const submittedVersion = 'fde3a073-cffb-4dfc-80f1-2d844babdb08'
+    const jobId =
+      kind === 'revision' ? 'e6ed05b9-38ed-4be0-a683-2ce169600f66' : undefined
+    const root = jobId ? '' : '/cloud/' + projectId
+    const { account, select, show, submit } = await makeFromDesign(
+      'flange.kcl',
+      projectId
+    )
+    const clientFor = vi.spyOn(account, 'clientFor')
+    const parts: Part[] = ['main.kcl', 'flange.kcl'].map((entry, index) => {
+      const version = jobId && index === 0 ? previousVersion : submittedVersion
+      return {
+        source: 'Bracket',
+        entry,
+        files: [],
+        project: { root, id: projectId, version, pdfs: ['drawing.pdf'] },
+        drawings: [{ path: 'drawing.pdf', version }],
+      }
     })
-    const draft: FactoryDraft = {
-      projectRoot: '/Bracket',
-      parts:
-        kind === 'multipart'
-          ? [savedPart('flange.kcl'), savedPart('main.kcl')]
-          : [savedPart('flange.kcl')],
-      jobId: kind === 'revision' ? 'job' : undefined,
+    const submission: FactoryDraft = {
+      projectRoot: root || undefined,
+      jobId,
+      parts,
+      fields: {
+        'main.kcl:material': '6061 Aluminum',
+        'flange.kcl:quantity': '7',
+      },
+      order: {
+        jobId,
+        lines: parts.map((part, index) => ({
+          part,
+          material: '6061 Aluminum',
+          finish: 'As machined',
+          quantity: index === 0 ? 1 : 7,
+          notes: 'Keep the drawing',
+        })),
+        expedited: false,
+      },
     }
-    account.draft.value = draft
+    account.draft.value = submission
     show()
+    expect(screen.queryByLabelText('Material')).toBeNull()
+    expect(account.options).not.toHaveBeenCalled()
     fireEvent.click(
       screen.getByRole('button', { name: 'Manufacture your design' })
     )
-    expect(screen.getByRole('button', { name: 'Replace draft' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(account.draft.peek()).toBe(draft)
-    expect(select).not.toHaveBeenCalled()
+    expect(screen.queryByText(discardQuestion)).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Discard and continue' })
+    ).toBeNull()
+    expect(select).toHaveBeenCalledWith('manufacture-kcl')
+    expect(account.draft.peek()).toBe(submission)
     expect(imports).not.toHaveBeenCalled()
+    expect(clientFor).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
     account.dispose()
   }
 )
 
-it('opens Manufacture to check a pending job without editing its draft', async () => {
-  const { account, select, submit, show } = await makeFromDesign()
-  const draft = account.draft.peek()
-  account.pending.value = true
-  show()
-  expect(screen.queryByLabelText('Material')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Check job' }))
-  expect(select).toHaveBeenCalledWith('manufacture-kcl')
-  expect(account.draft.peek()).toBe(draft)
-  expect(imports).not.toHaveBeenCalled()
-  expect(submit).not.toHaveBeenCalled()
-  account.dispose()
-})
+it.each(['pending', 'uncertain', 'copy'])(
+  'opens Manufacture to check a %s operation without editing the submission',
+  async (status) => {
+    const { account, select, submit, show } = await makeFromDesign()
+    if (status === 'copy') account.draft.value = { copyUncertain: true }
+    else if (status === 'pending') account.pending.value = true
+    else account.uncertain.value = true
+    const submission = account.draft.peek()
+    show()
+    expect(screen.queryByLabelText('Material')).toBeNull()
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: status === 'copy' ? 'Check copy' : 'Check job',
+      })
+    )
+    expect(select).toHaveBeenCalledWith('manufacture-kcl')
+    expect(account.draft.peek()).toBe(submission)
+    expect(imports).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+    account.dispose()
+  }
+)

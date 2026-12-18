@@ -1,6 +1,5 @@
 import { ActionButton } from '@src/components/ActionButton'
 import {
-  needsCloudLibrary,
   sameProject,
   selectionError,
   stepExtension,
@@ -55,7 +54,8 @@ function Request({
           order.lines?.map((line) => line.part) ?? [],
           !!state.jobId
         ) ||
-        order.lines.some((line) => needsCloudLibrary(line.part))))
+        order.lines.length !== parts.length ||
+        order.lines.some((line, index) => line.part !== parts[index])))
   const choosing = !part || picking !== undefined
   const [problem, setProblem] = useState('')
   const root = binding?.opening.project.value.contents.path
@@ -99,7 +99,7 @@ function Request({
               variant="secondary"
               onClick={reset}
             >
-              Discard draft
+              I found the copy. Discard submission
             </ActionButton>
           </div>
         ) : account?.uncertain.value ? (
@@ -178,7 +178,7 @@ function Request({
         ) : invalidDraft ? (
           <div className={styles.stack} role="alert">
             <span>
-              This draft can’t be submitted from ZDS. Add standalone KCL models
+              This submission can’t be sent from ZDS. Add standalone KCL models
               to a project and choose them from Project Files. For STEP or STP
               files, use the <UploadPortal />.
             </span>
@@ -189,7 +189,7 @@ function Request({
               disabled={pending}
               onClick={reset}
             >
-              Discard draft
+              Discard submission
             </ActionButton>
           </div>
         ) : (
@@ -201,20 +201,18 @@ function Request({
                   : 'Request a Zoo Manufacturing quote'}
               </h2>
               <ol className={styles.steps} aria-label="Job progress">
-                {[
-                  parts.length > 1 ? 'Parts' : 'Part',
-                  'Details',
-                  needsCloudLibrary(part) ? 'Submit' : 'Review',
-                ].map((label, index) => (
-                  <li
-                    key={label}
-                    aria-current={step === index ? 'step' : undefined}
-                    data-complete={index < step}
-                  >
-                    <span>{index + 1}</span>
-                    {label}
-                  </li>
-                ))}
+                {[parts.length > 1 ? 'Parts' : 'Part', 'Details', 'Review'].map(
+                  (label, index) => (
+                    <li
+                      key={label}
+                      aria-current={step === index ? 'step' : undefined}
+                      data-complete={index < step}
+                    >
+                      <span>{index + 1}</span>
+                      {label}
+                    </li>
+                  )
+                )}
               </ol>
             </div>
             {state.jobId && (

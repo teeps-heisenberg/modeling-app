@@ -184,8 +184,9 @@ it.each<[string, BodyType[], HiddenState[], string?]>([
     .mockResolvedValueOnce(ids(objects))
     .mockImplementationOnce(bodyReplies(types, hidden))
   const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
-  if (error) expect(issue?.message).toContain(error)
-  else expect(issue).toBeUndefined()
+  if (error)
+    expect(issue).toMatchObject({ message: expect.stringContaining(error) })
+  else expect(issue).toEqual(new Map([['model.kcl', []]]))
   expect(close).toHaveBeenCalledOnce()
 })
 
@@ -209,8 +210,10 @@ it.each(['second solid', 'duplicate', 'unavailable'])(
         .mockImplementationOnce(bodyReplies(['solid'], ['visible']))
     const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
     if (nextPage === 'second solid')
-      expect(issue?.message).toContain('multiple solid bodies')
-    else expect(issue).toBeUndefined()
+      expect(issue).toMatchObject({
+        message: expect.stringContaining('multiple solid bodies'),
+      })
+    else expect(issue).toEqual(new Map([['model.kcl', []]]))
   }
 )
 
@@ -233,10 +236,12 @@ it.each([true, false])(
       )
     const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
     if (explicit)
-      expect(issue?.message).toContain(
-        'model.kcl contains multiple solid bodies'
-      )
-    else expect(issue).toBeUndefined()
+      expect(issue).toMatchObject({
+        message: expect.stringContaining(
+          'model.kcl contains multiple solid bodies'
+        ),
+      })
+    else expect(issue).toEqual(new Map([['model.kcl', []]]))
     expect(close).toHaveBeenCalledOnce()
   }
 )
@@ -247,7 +252,9 @@ it('does not treat a failed batch as evidence of a solid', async () => {
     .mockResolvedValueOnce(ids([bodyId, crypto.randomUUID()]))
     .mockRejectedValueOnce(new Error('Engine unavailable'))
   const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
-  expect(issue?.message).toContain('Could not verify')
+  expect(issue).toMatchObject({
+    message: expect.stringContaining('Could not verify'),
+  })
 })
 
 it('discards an ambiguous batch if the account closes during inspection', async () => {
@@ -259,7 +266,9 @@ it('discards an ambiguous batch if the account closes during inspection', async 
       return bodyReplies(['solid', 'surface'], ['visible', 'visible'])(request)
     })
   const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
-  expect(issue?.message).toContain('Could not verify')
+  expect(issue).toMatchObject({
+    message: expect.stringContaining('Could not verify'),
+  })
   expect(close).toHaveBeenCalledOnce()
 })
 
@@ -281,7 +290,7 @@ it.each([
   const { app, client, lifetime, send, close } = await setup()
   send.mockResolvedValueOnce(withBody).mockResolvedValueOnce(response)
   const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
-  expect(issue?.message).toContain(message)
+  expect(issue).toMatchObject({ message: expect.stringContaining(message) })
   expect(close).toHaveBeenCalledOnce()
 })
 
@@ -292,7 +301,9 @@ it('discards a late solid result if the account closes during the type check', a
     return solid
   })
   const issue = await checkBodies(app, client, [localPart()], lifetime.signal)
-  expect(issue?.message).toContain('Could not verify')
+  expect(issue).toMatchObject({
+    message: expect.stringContaining('Could not verify'),
+  })
   expect(close).toHaveBeenCalledOnce()
 })
 
@@ -311,7 +322,9 @@ it('checks each entry in its own scene and distinguishes no body from a failed c
     [localPart(), params],
     lifetime.signal
   )
-  expect(issue?.message).toContain('parameters.kcl has no 3D body')
+  expect(issue).toMatchObject({
+    message: expect.stringContaining('parameters.kcl has no 3D body'),
+  })
   expect(send).toHaveBeenCalledWith(
     expect.objectContaining({
       cmd: {
@@ -325,8 +338,8 @@ it('checks each entry in its own scene and distinguishes no body from a failed c
   expect(close).toHaveBeenCalledTimes(2)
   send.mockResolvedValueOnce(null)
   expect(
-    (await checkBodies(app, client, [params], lifetime.signal))?.message
-  ).toContain('Could not verify')
+    await checkBodies(app, client, [params], lifetime.signal)
+  ).toMatchObject({ message: expect.stringContaining('Could not verify') })
   const profile = `@settings(defaultLengthUnit = mm, kclVersion = 3.0)
 import length from "parameters.kcl"
 profile = sketch(on = XY) {
@@ -343,13 +356,15 @@ profile = sketch(on = XY) {
   })
   send.mockResolvedValueOnce(empty)
   expect(
-    (await checkBodies(app, client, [kcl(profile)], lifetime.signal))?.message
-  ).toContain('model.kcl has no 3D body')
+    await checkBodies(app, client, [kcl(profile)], lifetime.signal)
+  ).toMatchObject({
+    message: expect.stringContaining('model.kcl has no 3D body'),
+  })
   send.mockResolvedValueOnce(withBody).mockResolvedValueOnce([solid])
   const extrusion = kcl(cylinder)
-  expect(
-    await checkBodies(app, client, [extrusion], lifetime.signal)
-  ).toBeUndefined()
+  expect(await checkBodies(app, client, [extrusion], lifetime.signal)).toEqual(
+    new Map([['model.kcl', []]])
+  )
   expect(send).toHaveBeenLastCalledWith(
     expect.objectContaining({
       cmd: { type: 'solid3d_get_body_type', object_id: bodyId },
@@ -358,19 +373,45 @@ profile = sketch(on = XY) {
   expect(close).toHaveBeenCalledTimes(5)
 })
 
-it('checks each pinned revision and skips unrelated STEP assets', async () => {
+it('reports only helpers resolved from the saved local model', async () => {
   const { app, client, lifetime, send } = await setup()
+  const dimensions = new Blob([
+    '@settings(kclVersion = 3.0)\nexport length = 10mm',
+  ])
+  const part = localPart(
+    'model.kcl',
+    '@settings(kclVersion = 3.0)\nimport length from "parameters.kcl"\nvalue = length'
+  )
+  part.files.push(
+    { path: 'parameters.kcl', data: dimensions },
+    {
+      path: 'unused.kcl',
+      data: new Blob(['@settings(kclVersion = 3.0)\nunused = 1']),
+    }
+  )
+  send.mockResolvedValueOnce(withBody).mockResolvedValueOnce(solid)
+  expect(await checkBodies(app, client, [part], lifetime.signal)).toEqual(
+    new Map([
+      ['model.kcl', [{ path: 'parameters.kcl', size: dimensions.size }]],
+    ])
+  )
+})
+
+it('reports saved imports from each pinned revision and skips unrelated assets', async () => {
+  const { app, client, lifetime, send } = await setup()
+  const submittedHelper = '@settings(kclVersion = 3.0)\nexport length = 10mm'
+  const revisedHelper = '@settings(kclVersion = 3.0)\nexport length = 100mm'
+  const model =
+    '@settings(kclVersion = 3.0)\nimport length from "lib/main.kcl"\nvalue = length'
   const first = await new JSZip()
-    .file('lib/main.kcl', '@settings(kclVersion = 3.0)\nexport length = 10mm')
+    .file('lib/main.kcl', submittedHelper)
     .file('unused.step', 'STEP bytes')
     .file('unused.kcl', 'import "unused.step" as unused')
-    .file(
-      'main.kcl',
-      '@settings(kclVersion = 3.0)\nimport length from "lib/main.kcl"\nvalue = length'
-    )
+    .file('main.kcl', model)
     .generateAsync({ type: 'arraybuffer' })
   const second = await new JSZip()
-    .file('revised.kcl', cylinder)
+    .file('lib/main.kcl', revisedHelper)
+    .file('revised.kcl', model)
     .generateAsync({ type: 'arraybuffer' })
   const download = vi
     .spyOn(cloud, 'downloadRemoteProjectArchive')
@@ -392,7 +433,18 @@ it('checks each pinned revision and skips unrelated STEP assets', async () => {
     [pinned('main.kcl', 'submitted'), pinned('revised.kcl', 'revised')],
     lifetime.signal
   )
-  expect(issue).toBeUndefined()
+  expect(issue).toEqual(
+    new Map([
+      [
+        'main.kcl',
+        [{ path: 'lib/main.kcl', size: new Blob([submittedHelper]).size }],
+      ],
+      [
+        'revised.kcl',
+        [{ path: 'lib/main.kcl', size: new Blob([revisedHelper]).size }],
+      ],
+    ])
+  )
   expect(download.mock.calls.map(([, id, version]) => [id, version])).toEqual([
     ['project', 'submitted'],
     ['project', 'revised'],
@@ -408,7 +460,9 @@ it.each(['standalone.kcl', 'model.step', 'model.stp'])(
     const stale = localPart(entry)
     Reflect.deleteProperty(stale, 'project')
     const issue = await checkBodies(app, client, [stale], lifetime.signal)
-    expect(issue?.message).toMatch(/project|portal/i)
+    expect(issue).toMatchObject({
+      message: expect.stringMatching(/project|portal/i),
+    })
     expect(open).not.toHaveBeenCalled()
   }
 )
@@ -421,7 +475,7 @@ it('directs a local KCL model importing STEP to export its finished geometry', a
     '@settings(kclVersion = 3.0)\nimport "base.stp" as base'
   )
   const issue = await checkBodies(app, client, [part], lifetime.signal)
-  expect(issue?.message).toBe(foreignImportMessage)
+  expect(issue).toMatchObject({ message: foreignImportMessage })
   expect(open).not.toHaveBeenCalled()
 })
 
@@ -446,6 +500,6 @@ it('rejects a nested STEP import in the pinned archive before opening a scene', 
     project: { id: 'project', version: 'submitted', root: '', pdfs: [] },
   }
   const issue = await checkBodies(app, client, [part], lifetime.signal)
-  expect(issue?.message).toBe(foreignImportMessage)
+  expect(issue).toMatchObject({ message: foreignImportMessage })
   expect(open).not.toHaveBeenCalled()
 })

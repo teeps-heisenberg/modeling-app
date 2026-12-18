@@ -1,5 +1,6 @@
 import { useSignals } from '@preact/signals-react/runtime'
 import { useEffect, useState } from 'react'
+import { ActionButton } from '@src/components/ActionButton'
 import { CustomIcon } from '@src/components/CustomIcon'
 import { useApp } from '@src/lib/boot'
 import { ManufactureWidget } from '@src/lib/home/Widgets'
@@ -9,7 +10,7 @@ import type {
 } from '@src/lib/manufacturing/account'
 import type { FactoryOptions } from '@src/lib/manufacturing/api'
 import { Specifications } from '@src/lib/manufacturing/JobForm'
-import { partExtension } from '@src/lib/manufacturing/part'
+import { partExtension, sameProject } from '@src/lib/manufacturing/part'
 import { type Binding, usePartPicker } from '@src/lib/manufacturing/PartPicker'
 import {
   FileUploadHelp,
@@ -69,7 +70,8 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
   const [problem, setProblem] = useState('')
   const blocked =
     account?.pending.value || account?.uncertain.value || draft?.copyUncertain
-  const existing = draft?.receipt ? undefined : draft?.parts?.[0]
+  const unfinished = draft?.receipt ? undefined : draft?.parts
+  const existing = unfinished?.[0]
   const { selected, chooseProjectPart, busy, error, isStep } = usePartPicker({
     binding,
     select(part, projectRoot) {
@@ -85,18 +87,26 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
     },
   })
 
-  const matchingPart =
+  const alreadySelected =
     !!selected &&
-    draft?.parts?.length === 1 &&
-    !draft.jobId &&
-    draft.picking === undefined &&
-    existing?.entry === selected &&
-    existing.project?.root === project?.contents.path &&
-    existing.project?.id === project?.storage?.projectId
-  const resume = !!existing && (!selected || matchingPart)
-  const conflict = !!selected && !!existing && !matchingPart
+    !!project &&
+    unfinished?.some(
+      (part) =>
+        part.entry === selected &&
+        part.project &&
+        sameProject(part.project, {
+          root: project.contents.path,
+          id: project.storage?.projectId,
+        })
+    )
+  const editSpecs =
+    alreadySelected &&
+    unfinished?.length === 1 &&
+    !draft?.jobId &&
+    draft?.picking === undefined
+  const conflict = !!selected && !!existing && !alreadySelected
   const confirming = conflict && replace === draft && !blocked
-  const fields = { ...(matchingPart ? draft.fields : undefined), ...edits }
+  const fields = { ...(editSpecs ? draft?.fields : undefined), ...edits }
 
   function canPrepare(entry: string) {
     const tab = tabs.items
@@ -134,7 +144,7 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
   }
 
   const model = selected ?? existing?.entry
-  const showAction = !!(blocked || resume || selected || !binding)
+  const showAction = !!(blocked || existing || selected || !binding)
   return (
     <form
       className={styles.make}
@@ -146,9 +156,9 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
         else if (!selected) void open(draft?.receipt ? {} : undefined)
         else if (!canPrepare(selected))
           setProblem('The model or quote changed. Try again.')
-        else if (matchingPart) {
+        else if (alreadySelected) {
           void open(
-            Object.keys(edits).length
+            editSpecs && Object.keys(edits).length
               ? {
                   ...draft,
                   fields,
@@ -165,36 +175,43 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
           available && showAction ? (
             <>
               {confirming && (
-                <button
+                <ActionButton
+                  Element="button"
                   type="button"
-                  className={styles.secondary}
+                  variant="secondary"
+                  size="sm"
                   disabled={busy}
                   onClick={() => setReplace(undefined)}
                 >
-                  Cancel
-                </button>
+                  Go back
+                </ActionButton>
               )}
-              <button
+              <ActionButton
+                Element="button"
                 type="submit"
-                className={styles.primary}
+                variant={confirming ? 'destructive' : 'primary'}
+                size="sm"
+                className="max-w-full"
                 disabled={busy}
                 aria-busy={busy}
               >
                 {busy ? (
                   'Preparing…'
                 ) : confirming ? (
-                  'Replace draft'
+                  'Discard and continue'
                 ) : blocked ? (
-                  'Check job'
-                ) : resume ? (
-                  'Continue draft'
+                  draft?.copyUncertain ? (
+                    'Check copy'
+                  ) : (
+                    'Check job'
+                  )
                 ) : (
                   <span>
                     Manufacture
                     <span className={styles.fullLabel}> your design</span>
                   </span>
                 )}
-              </button>
+              </ActionButton>
             </>
           ) : binding ? null : undefined
         }
@@ -232,9 +249,11 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
             ))}
           {blocked ? (
             <span role="status" className="text-xs text-2">
-              Check the current Zoo Manufacturing job before starting another.
+              {draft?.copyUncertain
+                ? 'Check the Zoo Cloud copy before starting another submission.'
+                : 'Check the current Zoo Manufacturing job before starting another.'}
             </span>
-          ) : resume && !selected && existing ? (
+          ) : !selected && existing ? (
             <div className="text-xs text-2">
               {[
                 existing.source,
@@ -246,7 +265,10 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
                 .filter(Boolean)
                 .join(' · ')}
             </div>
-          ) : account && selected && available ? (
+          ) : account &&
+            selected &&
+            available &&
+            (!alreadySelected || editSpecs) ? (
             <QuickSpecs
               account={account}
               entry={selected}
@@ -263,11 +285,10 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
             </span>
           )}
 
-          {confirming && existing && (
-            <span className="text-xs break-words">
-              Replace the draft for {existing.source} /{' '}
-              {draft?.parts?.map((part) => part.entry).join(', ')}?
-            </span>
+          {confirming && (
+            <output className="text-xs">
+              Discard your unfinished manufacturing submission?
+            </output>
           )}
         </div>
       </ManufactureWidget>

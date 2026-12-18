@@ -1,3 +1,4 @@
+import { isErr } from '@src/lib/trap'
 import { useSignals } from '@preact/signals-react/runtime'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActionButton } from '@src/components/ActionButton'
@@ -158,7 +159,7 @@ export function usePartPicker({
             tab.file !== selected))
       )
         error = 'The model or quote changed. Try again.'
-      else if (result instanceof Error) error = result.message
+      else if (isErr(result)) error = result.message
       else select(result, root)
     } catch {
       error =

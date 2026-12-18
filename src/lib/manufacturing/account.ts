@@ -176,12 +176,17 @@ export function createFactoryAccount(
       try {
         if (order.jobId) {
           // A revision replaces the entire parts list. Check the draft's base
-          // again just before posting so an older draft can't restore stale parts.
+          // right before posting. Only the API can guard against concurrent writes.
           const base = draft.peek()
           const latest = await detail(order.jobId, signal).catch(
             () => undefined
           )
-          if (!latest?.current_version?.id || signal.aborted)
+          if (
+            !latest?.job?.id ||
+            !latest.job.current_version_id ||
+            !latest.current_version?.id ||
+            signal.aborted
+          )
             return {
               kind: 'rejected',
               message:

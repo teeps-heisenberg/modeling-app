@@ -2,7 +2,11 @@ import { posix } from '@chainner/node-path'
 import noopfs from '@src/lib/fs-zds/noopfs'
 import { createCloudProjectsServices } from '@src/lib/cloudProjects/service'
 import type * as CloudApi from '@src/lib/cloudProjects/runtime/api'
-import { foreignImportMessage, type Part } from '@src/lib/manufacturing/part'
+import {
+  foreignImportMessage,
+  type ModelFile,
+  type Part,
+} from '@src/lib/manufacturing/part'
 import { appHeaderEndItemsFacet } from '@src/lib/appHeader/registry/contract'
 import { WorkspaceSelectionContext } from '@src/lib/workspaces/WorkspacePicker'
 import {
@@ -78,7 +82,9 @@ import { routerService } from '@src/registry/contracts/router'
 import { createRouterRegistryService } from '@src/registry/extensions/router'
 
 const { checkBodies } = vi.hoisted(() => ({
-  checkBodies: vi.fn(async (): Promise<Error | undefined> => undefined),
+  checkBodies: vi.fn(
+    async (): Promise<Map<string, ModelFile[]> | Error> => new Map()
+  ),
 }))
 vi.mock('@src/lib/manufacturing/bodyCheck', () => ({ checkBodies }))
 
@@ -341,44 +347,57 @@ it('upgrades the previous Manufacture layout once without resetting custom arran
   expect(restore(viewer)).toEqual(viewer)
 })
 
-it('separates a selected local project model from imported KCL helpers', async () => {
-  registry = new Registry()
-  const account = createFactoryAccount('test', false, 'Personal')
-  await registry.configure([
-    provide(factoryService, signal({ account, generation: 1 })),
-    provide(routerService, createRouterRegistryService()),
-  ])
-  const part = {
-    entry: 'arm.kcl',
-    project: { root: '/Assembly', pdfs: [] },
-    source: 'Assembly',
-    files: ['arm.kcl', 'arm-shape.kcl', 'parameters.kcl', 'random.kcl'].map(
-      (path) => ({ path, data: new Blob([path]) })
-    ),
+it('shows local KCL helpers and byte sizes only in Review', async () => {
+  const account = await projectQuote()
+  const entry = 'arm.kcl'
+  const helpers = [
+    { path: 'arm-shape.kcl', size: 27 },
+    { path: 'parameters.kcl', size: 42 },
+  ]
+  account.draft.value = {
+    parts: [
+      {
+        entry,
+        project: { root: '/Assembly', pdfs: [] },
+        source: 'Assembly',
+        files: [entry, ...helpers.map(({ path }) => path)].map((path) => ({
+          path,
+          data: new Blob([path]),
+        })),
+      },
+    ],
   }
-  account.draft.value = { parts: [part] }
-  vi.spyOn(account, 'catalog').mockResolvedValue({
-    materials: ['Steel'],
-    finishes: ['Plain'],
-    addresses: [],
-  })
+  checkBodies.mockResolvedValueOnce(new Map([[entry, helpers]]))
+  const submit = vi.spyOn(account, 'submit')
   render(<GlobalFactoryArea />)
-  await screen.findByText('Submit')
+  const review = await screen.findByRole('button', { name: 'Review job' })
   expect(screen.getByRole('heading', { name: 'Selected part' })).toBeVisible()
   expect(screen.getByText('Read-only')).toBeVisible()
   expect(screen.getByRole('heading', { name: 'Specifications' })).toBeVisible()
   expect(
     screen.getByRole('button', { name: 'Change part in step 1' })
   ).toBeVisible()
-  const dependencies = within(
-    screen.getByRole('list', { name: 'Dependencies of arm.kcl' })
-  )
-  expect(dependencies.getAllByRole('listitem')).toHaveLength(3)
-  expect(dependencies.queryByText('arm.kcl')).toBeNull()
-  for (const path of ['arm-shape.kcl', 'parameters.kcl', 'random.kcl'])
-    expect(dependencies.getByText(path)).toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Included files' })).toBeNull()
+  expect(screen.queryByText(helpers[0].path)).toBeNull()
   expect(screen.getAllByLabelText('Quantity')).toHaveLength(1)
-  account.dispose()
+  fillFactoryDetails()
+  fireEvent.click(review)
+  await screen.findByRole('button', { name: 'Confirm and submit' })
+  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
+    /3\s*Review/
+  )
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByRole('heading', { name: 'Included files' })).toBeVisible()
+  const dependencies = within(
+    screen.getByRole('list', { name: 'Dependencies of ' + entry })
+  )
+  expect(dependencies.getAllByRole('listitem')).toHaveLength(2)
+  expect(dependencies.queryByText(entry)).toBeNull()
+  for (const { path, size } of helpers) {
+    expect(dependencies.getByText(path)).toBeVisible()
+    expect(dependencies.getByText(size + ' bytes')).toBeVisible()
+  }
+  expect(submit).not.toHaveBeenCalled()
 })
 
 function fillFactoryDetails() {
@@ -560,7 +579,7 @@ it.each(['raw KCL', 'project STEP', 'reviewed upload'])(
     expect(account.catalog).not.toHaveBeenCalled()
     expect(submit).not.toHaveBeenCalled()
     fireEvent.click(
-      within(alert).getByRole('button', { name: 'Discard draft' })
+      within(alert).getByRole('button', { name: 'Discard submission' })
     )
     expect(account.draft.peek()).toEqual({})
   }
@@ -582,7 +601,7 @@ it('preserves edits and sends only saved cloud references and PDFs after confirm
     fireEvent.click(screen.getByRole('button', { name }))
   const back = render(<GlobalFactoryArea />)
   await screen.findByText('Review job')
-  expect(screen.queryByText('Submit')).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Included files' })).toBeNull()
   expect(screen.queryByLabelText('Supporting PDFs')).toBeNull()
   fillFactoryDetails()
   fireEvent.change(screen.getAllByLabelText('Quantity')[1], {
@@ -605,10 +624,25 @@ it('preserves edits and sends only saved cloud references and PDFs after confirm
     within(alert).getByRole('link', { name: 'Zoo Manufacturing web portal' })
   ).toBeVisible()
   expect(scroll.mock.contexts).toContain(alert)
-  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Confirm and submit' })
+  ).toBeNull()
+  checkBodies.mockResolvedValueOnce(
+    new Map([['arm.kcl', [{ path: 'shape.kcl', size: 51 }]]])
+  )
   click('Review job')
   await screen.findByText('Confirm and submit')
+  const dependencies = within(
+    screen.getByRole('list', { name: 'Dependencies of arm.kcl' })
+  )
+  expect(dependencies.getByText('shape.kcl')).toBeVisible()
+  expect(dependencies.getByText('51 bytes')).toBeVisible()
+  expect(
+    screen.queryByRole('list', { name: 'Dependencies of pin.kcl' })
+  ).toBeNull()
+  expect(request).not.toHaveBeenCalled()
   click('Edit details')
+  expect(screen.queryByText('shape.kcl')).toBeNull()
   expect(screen.getAllByLabelText('Quantity')[0]).toHaveValue(3)
   click('Review job')
   await screen.findByText('Confirm and submit')
@@ -661,6 +695,7 @@ const cloudProjectId = '75869391-7e44-41a5-9064-16cfb0d6147a'
 async function prepareProjectSubmission({
   multiple = false,
   local = false,
+  pendingDrawing = false,
 } = {}) {
   registry = new Registry()
   const org = { id: 'workshop', name: 'Prototype Workshop' }
@@ -838,7 +873,13 @@ async function prepareProjectSubmission({
       )
       if (part instanceof Error) throw part
       if (entry === 'plate.kcl')
-        part.drawings = [{ path: drawing, version: revision }]
+        part.drawings = [
+          {
+            path: drawing,
+            version: revision,
+            ...(pendingDrawing && { pending: true }),
+          },
+        ]
       return part
     })
   )
@@ -848,8 +889,21 @@ async function prepareProjectSubmission({
       <GlobalFactoryArea />
     </MemoryRouter>
   )
-  await screen.findByRole('button', { name: 'Submit' })
+  const review = await screen.findByRole('button', { name: 'Review job' })
   fillFactoryDetails()
+  expect(screen.queryByText(/to keep your project personal/i)).toBeNull()
+  if (pendingDrawing) {
+    expect(review).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
+    expect(review).toBeEnabled()
+  }
+  fireEvent.click(review)
+  await screen.findByRole('button', { name: 'Confirm and submit' })
+  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
+    /3\s*Review/
+  )
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText(/to keep your project personal/i)).toBeNull()
   const draft = account.draft.peek()
   onTestFinished(() => account.dispose())
 
@@ -866,7 +920,7 @@ async function prepareProjectSubmission({
       new URL(String(input)).pathname.endsWith('/factory/jobs')
     )
   const openDialog = () => {
-    click('Submit')
+    click('Confirm and submit')
     return screen.findByRole('dialog', { name: dialogName })
   }
   async function approve() {
@@ -876,13 +930,17 @@ async function prepareProjectSubmission({
     await waitFor(() => expect(button).toBeEnabled())
     fireEvent.click(button)
   }
+  const expectUnsubmitted = () => {
+    expect(transferProjectToOrganization).not.toHaveBeenCalled()
+    expect(changeProjectLibrary).not.toHaveBeenCalled()
+    expect(uploadProject).not.toHaveBeenCalled()
+    expect(writes()).toHaveLength(0)
+  }
+  expectUnsubmitted()
   const dialog = await openDialog()
   expect(screen.getAllByRole('dialog')).toHaveLength(1)
   expect(account.draft.peek()).toBe(draft)
-  expect(transferProjectToOrganization).not.toHaveBeenCalled()
-  expect(changeProjectLibrary).not.toHaveBeenCalled()
-  expect(uploadProject).not.toHaveBeenCalled()
-  expect(writes()).toHaveLength(0)
+  expectUnsubmitted()
   return {
     account,
     approve,
@@ -944,7 +1002,13 @@ it('explains and confirms a local copy, then requests one quote on its saved ver
   ).toHaveDisplayValue('Shared Projects')
   fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  expect(
+    screen.getByRole('button', { name: 'Confirm and submit' })
+  ).toBeVisible()
+  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
+    /3\s*Review/
+  )
+  expect(screen.getByText(/Person, 100 Sample Street/)).toBeVisible()
   expect(account.draft.peek()).toBe(draft)
   expect(uploadProject).not.toHaveBeenCalled()
   expect(writes()).toHaveLength(0)
@@ -991,6 +1055,24 @@ it('explains and confirms a local copy, then requests one quote on its saved ver
   })
 })
 
+it('requires checking Zoo Cloud after a lost copy acknowledgement', async () => {
+  const { approve, account, jobs } = await prepareProjectSubmission({
+    local: true,
+  })
+  uploadProject.mockRejectedValueOnce(new Error('Response lost'))
+  await approve()
+  expect(await screen.findByText('Check your Zoo Cloud library')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'I found the copy. Discard submission' })
+  ).toBeVisible()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'I checked and no copy appeared' })
+  )
+  expect(account.draft.peek().parts).toHaveLength(2)
+  expect(uploadProject).toHaveBeenCalledTimes(1)
+  expect(jobs()).toHaveLength(0)
+})
+
 it('keeps edits in the local tab when the model changes while the job is being submitted', async () => {
   const { approve, createJob, jobs, navigate } = await prepareProjectSubmission(
     { local: true }
@@ -1015,28 +1097,8 @@ it('keeps edits in the local tab when the model changes while the job is being s
 })
 
 it('requires a decision on a retained drawing before moving a project', async () => {
-  const {
-    account,
-    dialog,
-    draft,
-    approve,
-    transferProjectToOrganization,
-    writes,
-  } = await prepareProjectSubmission()
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  act(() => {
-    account.draft.value = {
-      ...draft,
-      parts: draft.parts?.map((part) => ({
-        ...part,
-        drawings: part.drawings?.map((file) => ({ ...file, pending: true })),
-      })),
-    }
-  })
-  expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
-  fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
-  expect(screen.queryByRole('dialog')).toBeNull()
+  const { approve, transferProjectToOrganization, writes } =
+    await prepareProjectSubmission({ pendingDrawing: true })
   expect(transferProjectToOrganization).not.toHaveBeenCalled()
   expect(writes()).toHaveLength(0)
   await approve()
@@ -1083,6 +1145,12 @@ it('explains the ownership change and lets the user cancel before moving the pro
     /Prototype Workshop will own the entire project, including all 4 files and all saved versions/
   )
   expect(dialog).toHaveTextContent(/No copy will remain in Personal Cloud/)
+  expect(
+    within(dialog).getByText(/to keep your project personal/i)
+  ).toBeVisible()
+  expect(
+    within(dialog).getByRole('link', { name: 'Zoo Manufacturing web portal' })
+  ).toBeVisible()
   expect(dialog).toHaveTextContent(
     /linked to a manufacturing job.*move it back/
   )
@@ -1092,10 +1160,22 @@ it('explains the ownership change and lets the user cancel before moving the pro
   ).toHaveDisplayValue('Shared Projects')
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  expect(
+    screen.getByRole('button', { name: 'Confirm and submit' })
+  ).toBeVisible()
+  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
+    /3\s*Review/
+  )
+  expect(screen.getByText(/Person, 100 Sample Street/)).toBeVisible()
   expect(account.draft.peek()).toBe(draft)
   expect(transferProjectToOrganization).not.toHaveBeenCalled()
   expect(changeProjectLibrary).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(0)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }))
+  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  fireEvent.click(screen.getByRole('button', { name: 'Review job' }))
+  await screen.findByRole('button', { name: 'Confirm and submit' })
   expect(writes()).toHaveLength(0)
 
   await approve()
@@ -1176,7 +1256,9 @@ it('keeps submission locked if the server does not confirm the chosen library', 
   expect(await within(dialog).findByRole('alert')).toHaveTextContent(
     'destination library'
   )
-  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Confirm and submit' })
+  ).toBeNull()
   expect(writes()).toHaveLength(0)
 })
 
@@ -1203,7 +1285,9 @@ it.each(['organization', 'saved version', 'permission', 'session', 'library'])(
     expect(await within(dialog).findByRole('alert')).toBeVisible()
     expect(transferProjectToOrganization).not.toHaveBeenCalled()
     expect(writes()).toHaveLength(0)
-    expect(screen.queryByText('Confirm and submit')).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Confirm and submit' })
+    ).toBeNull()
   }
 )
 
@@ -1227,7 +1311,9 @@ it('keeps a blocked transfer out of checkout and rechecks ownership on retry', a
   await waitFor(() =>
     expect(within(dialog).getByRole('alert')).toHaveTextContent('project owner')
   )
-  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Confirm and submit' })
+  ).toBeNull()
   expect(writes()).toHaveLength(0)
 })
 
@@ -1256,7 +1342,9 @@ it('does not submit after closing the project during a move', async () => {
   completed.resolve(moved)
   expect(await within(dialog).findByRole('alert')).toBeVisible()
   expect(changeProjectLibrary).not.toHaveBeenCalled()
-  expect(screen.queryByText('Confirm and submit')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Confirm and submit' })
+  ).toBeNull()
   expect(writes()).toHaveLength(0)
 })
 
@@ -1390,10 +1478,73 @@ const job = {
   status: 'in_production',
 }
 
+it('keeps an unfinished manufacturing submission until the user confirms replacing it', async () => {
+  const account = await projectQuote()
+  const unfinished = { parts: [cloudPart('another.kcl')] }
+  account.draft.value = unfinished
+  const router = registry.required(routerService)
+  router.setLocation({
+    ...router.location.peek(),
+    search: '?workspace=manufacture&job=' + jobId,
+  })
+  vi.spyOn(account, 'detail').mockResolvedValue({
+    is_expedited: false,
+    job: {
+      ...job,
+      status: 'quoting',
+      current_version_id: 'job-save',
+      project_id: cloudProjectId,
+    },
+    project_id: cloudProjectId,
+    current_version: {
+      id: 'job-save',
+      file_names: ['main.kcl'],
+      files: [],
+      specs: '',
+      created_at: job.updated_at,
+      submitted_inputs: {
+        parts: [
+          {
+            path: 'main.kcl',
+            project_version_id: 'model-save',
+            quantity: 1,
+            material: 'Aluminum',
+            finish: 'Anodized',
+            dependencies: [],
+            supporting_files: [],
+          },
+        ],
+      },
+    },
+  })
+  render(
+    <MemoryRouter>
+      <RecentJobs />
+    </MemoryRouter>
+  )
+  const start = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Revise job' }))
+  await screen.findByText('model-save')
+  start()
+  expect(
+    screen.getByText('Discard your unfinished manufacturing submission?')
+  ).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
+  expect(account.draft.peek()).toBe(unfinished)
+  start()
+  expect(account.draft.peek()).toBe(unfinished)
+  fireEvent.click(screen.getByRole('button', { name: 'Discard and continue' }))
+  expect(account.draft.peek()).toMatchObject({
+    jobId,
+    parts: [{ entry: 'main.kcl' }],
+  })
+})
+
 it.each([
   { entry: 'plate.kcl', base: 'current' },
   { entry: 'plate.kcl', base: 'superseded' },
   { entry: 'plate.kcl', base: 'unavailable' },
+  { entry: 'plate.kcl', base: 'incomplete' },
   { entry: 'plate.step', base: 'current' },
 ])(
   'revises only the latest saved KCL job from Recent Jobs: $entry, $base',
@@ -1440,7 +1591,7 @@ it.each([
         return new Response(null, { status: 503 })
       if (path.endsWith('/factory/jobs/' + jobId))
         return Response.json({
-          job: summary,
+          job: checking && base === 'incomplete' ? undefined : summary,
           project_id: cloudProjectId,
           current_version: {
             id: summary.current_version_id,

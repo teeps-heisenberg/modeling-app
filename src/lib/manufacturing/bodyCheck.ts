@@ -18,6 +18,7 @@ import {
   partExtension,
   readImports,
   selectionError,
+  type ModelFile,
   type Part,
 } from '@src/lib/manufacturing/part'
 import { isErr } from '@src/lib/trap'
@@ -33,7 +34,7 @@ async function modelSource(
   archives: Map<string, ArchiveFiles>,
   wasm: App['wasmPromise'],
   signal: AbortSignal
-): Promise<KclSourceSnapshot | Error> {
+): Promise<{ snapshot: KclSourceSnapshot; imports: ModelFile[] } | Error> {
   const project = part.project
   let archive: ArchiveFiles | undefined
   if (project.id && project.version) {
@@ -79,14 +80,14 @@ async function modelSource(
   )
   if (isErr(selected)) return selected
   const files = new Map<string, Uint8Array>()
-  for (const file of selected.files) {
+  const imports: ModelFile[] = []
+  for (const { path, data } of selected.files) {
     signal.throwIfAborted()
-    files.set(
-      '/factory/' + file.path,
-      archive?.get(file.path) ?? new Uint8Array(await file.data.arrayBuffer())
-    )
+    const bytes = archive?.get(path) ?? new Uint8Array(await data.arrayBuffer())
+    files.set('/factory/' + path, bytes)
+    if (path !== selected.entry) imports.push({ path, size: bytes.byteLength })
   }
-  return { src: '/factory/' + selected.entry, files }
+  return { snapshot: { src: '/factory/' + selected.entry, files }, imports }
 }
 
 // A solid3d ID may be an open surface or an intermediate left by a face extrusion.
@@ -263,10 +264,11 @@ export async function checkBodies(
   client: Client,
   parts: readonly Part[],
   lifetime: AbortSignal
-): Promise<Error | undefined> {
+): Promise<Map<string, ModelFile[]> | Error> {
   const invalid = selectionError(parts, !!parts[0]?.project?.id)
   if (invalid) return new Error(invalid)
   const archives = new Map<string, ArchiveFiles>()
+  const importsByEntry = new Map<string, ModelFile[]>()
   for (const part of parts) {
     const signal = AbortSignal.any([
       lifetime,
@@ -280,7 +282,7 @@ export async function checkBodies(
       )
     try {
       signal.throwIfAborted()
-      const snapshot = await modelSource(
+      const model = await modelSource(
         part,
         client,
         archives,
@@ -288,8 +290,8 @@ export async function checkBodies(
         signal
       )
       signal.throwIfAborted()
-      if (isErr(snapshot)) return snapshot
-      const body = await inspectBody(app, client, snapshot, signal)
+      if (isErr(model)) return model
+      const body = await inspectBody(app, client, model.snapshot, signal)
       if (signal.aborted) return problem()
       if (body === 'empty')
         return new Error(
@@ -306,8 +308,10 @@ export async function checkBodies(
             ' contains only surfaces. Choose a model with one solid body.'
         )
       if (body !== 'solid') return problem()
+      importsByEntry.set(part.entry, model.imports)
     } catch {
       return problem()
     }
   }
+  return importsByEntry
 }

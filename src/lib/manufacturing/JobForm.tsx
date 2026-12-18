@@ -13,7 +13,7 @@ import {
 import { projectWorkspaceHref } from '@src/lib/workspaces/tabs'
 import { routerService } from '@src/registry/contracts/router'
 import { openNewTab } from '@src/lib/workspaces/tabTransition'
-import { ModelError, UploadPortal } from '@src/lib/manufacturing/Portal'
+import { ModelError } from '@src/lib/manufacturing/Portal'
 import { checkBodies } from '@src/lib/manufacturing/bodyCheck'
 import { useApp } from '@src/lib/boot'
 import {
@@ -41,6 +41,7 @@ import {
 import {
   needsCloudLibrary,
   type Part,
+  type ModelFile,
   type Drawing,
 } from '@src/lib/manufacturing/part'
 import { isErr } from '@src/lib/trap'
@@ -308,7 +309,6 @@ function revealError(element: HTMLDivElement | null) {
 type CloudReview = {
   draft: FactoryDraft
   opening: OpenProjectSession
-  order: Order
   choice: LibraryChoice | LocalCopy
   fileCount: number
   tab?: WorkspaceTab
@@ -440,6 +440,34 @@ export function JobForm({
       drawingPending
     )
       return
+    account.pending.value = true
+    try {
+      const helpers = await checkBodies(
+        app,
+        account.clientFor(account.lifetime),
+        parts,
+        account.lifetime
+      )
+      if (account.lifetime.aborted || account.draft.peek() !== draft) return
+      if (isErr(helpers)) {
+        setError(helpers.message)
+        return
+      }
+      review({ ...result, helpers })
+    } finally {
+      account.pending.value = false
+    }
+  }
+
+  async function prepareCloudTransfer() {
+    if (
+      !order ||
+      account.pending.peek() ||
+      account.lifetime.aborted ||
+      account.draft.peek() !== draft
+    )
+      return
+    setError('')
     const opening = boundOpening ?? sessions?.currentSession.peek()
     const tab = activeTab()
     const sourceMatches = () =>
@@ -449,11 +477,11 @@ export function JobForm({
       opening.project.peek().storage?.projectId === source.id
     const originalProject =
       'Return to the original project and review the job again.'
-    if (needsLibrary && (!opening || !sourceMatches())) {
+    if (!opening || !sourceMatches()) {
       setError(originalProject)
       return
     }
-    if (!source.id && opening) {
+    if (!source.id) {
       const issue = copyProblem(opening, tab)
       if (issue) {
         setError(issue)
@@ -463,20 +491,6 @@ export function JobForm({
     account.pending.value = true
     try {
       const client = account.clientFor(account.lifetime)
-      const issue = await checkBodies(app, client, parts, account.lifetime)
-      if (account.lifetime.aborted || account.draft.peek() !== draft) return
-      if (issue) {
-        setError(issue.message)
-        return
-      }
-      if (!needsLibrary) {
-        review(result)
-        return
-      }
-      if (!opening || !sourceMatches()) {
-        setError(originalProject)
-        return
-      }
       const choice = source.id
         ? await reviewDestination(client, account.orgId)
         : await reviewCopy(app, client, account.orgId, parts, source.root)
@@ -504,7 +518,7 @@ export function JobForm({
         setError('Reopen the project to check the files before submitting.')
         return
       }
-      setCloudReview({ draft, order: result, choice, opening, fileCount, tab })
+      setCloudReview({ draft, choice, opening, fileCount, tab })
     } catch {
       setError(
         'Could not read the saved project and Zoo Cloud libraries. Check your files and try again.'
@@ -515,7 +529,8 @@ export function JobForm({
   }
 
   async function submitCloudQuote(libraryId?: string) {
-    if (!quote || account.pending.peek() || account.lifetime.aborted) return
+    if (!quote || !order || account.pending.peek() || account.lifetime.aborted)
+      return
     const { choice, opening, tab } = quote
     const current = () =>
       !account.lifetime.aborted && account.draft.peek() === quote.draft
@@ -548,14 +563,14 @@ export function JobForm({
               app,
               account.clientFor(account.lifetime),
               account.orgId,
-              quote.order,
+              order,
               { ...choice, libraryId },
               () => current() && !copyProblem(opening, tab)
             )
           : await moveReviewedProject(
               app,
               account,
-              quote.order,
+              order,
               { ...choice, libraryId },
               () => current() && isCurrentOpening(opening)
             )
@@ -773,13 +788,6 @@ export function JobForm({
             <p className="m-0 text-xs text-2">
               Each part must have one solid body. Hidden solids count.
             </p>
-            {source.transferToOrgId && (
-              <p className="m-0 text-xs text-2">
-                To keep your project personal, export the finished parts as STEP
-                and upload them through the <UploadPortal />. The job will still
-                belong to {account.owner}.
-              </p>
-            )}
             {catalog && (
               <div className={styles.actions}>
                 <ActionButton
@@ -788,11 +796,7 @@ export function JobForm({
                   variant="primary"
                   disabled={pending || drawingPending}
                 >
-                  {pending
-                    ? 'Preparing…'
-                    : needsLibrary
-                      ? 'Submit'
-                      : 'Review job'}
+                  {pending ? 'Preparing…' : 'Review job'}
                 </ActionButton>
               </div>
             )}
@@ -806,6 +810,7 @@ export function JobForm({
               <section className={styles.stack} key={part.entry}>
                 <SelectedPart
                   part={part}
+                  helpers={order.helpers?.get(part.entry)}
                   title={
                     order.lines.length === 1
                       ? 'Selected part'
@@ -892,6 +897,10 @@ export function JobForm({
               variant="primary"
               disabled={pending || drawingPending}
               onClick={() => {
+                if (needsLibrary) {
+                  void prepareCloudTransfer()
+                  return
+                }
                 if (targetId && !preparedProjectIsOpen()) {
                   const copy = copyHandoff.current
                   if (
@@ -908,7 +917,9 @@ export function JobForm({
               {needsOpen
                 ? 'Open cloud project'
                 : pending
-                  ? 'Submitting…'
+                  ? needsLibrary
+                    ? 'Preparing…'
+                    : 'Submitting…'
                   : order.jobId
                     ? 'Submit revision'
                     : 'Confirm and submit'}
@@ -955,8 +966,16 @@ function PartFile({ name, size }: { name: string; size?: number }) {
   )
 }
 
-function SelectedPart({ part, title }: { part: Part; title: string }) {
-  const [model, ...dependencies] = part.files
+function SelectedPart({
+  part,
+  title,
+  helpers,
+}: {
+  part: Part
+  title: string
+  helpers?: ModelFile[]
+}) {
+  const model = part.files[0]
   return (
     <>
       <div className={styles.selectedPart}>
@@ -985,7 +1004,7 @@ function SelectedPart({ part, title }: { part: Part; title: string }) {
           </span>
         )}
       </div>
-      {dependencies.length > 0 && (
+      {!!helpers?.length && (
         <div className={styles.selectedPart}>
           <h3 className={styles.caption}>Included files</h3>
           <p className="m-0 text-xs text-2">
@@ -995,9 +1014,9 @@ function SelectedPart({ part, title }: { part: Part; title: string }) {
             className="m-0 list-none space-y-1 p-0"
             aria-label={'Dependencies of ' + part.entry}
           >
-            {dependencies.map(({ path, data }) => (
+            {helpers.map(({ path, size }) => (
               <li key={path}>
-                <PartFile name={path} size={data.size} />
+                <PartFile name={path} size={size} />
               </li>
             ))}
           </ul>

@@ -21,6 +21,7 @@ import { CustomIcon } from '@src/components/CustomIcon'
 import { useApp } from '@src/lib/boot'
 import {
   type FactoryAccount,
+  type FactoryDraft,
   type RecentJob,
   summary,
 } from '@src/lib/manufacturing/account'
@@ -241,6 +242,10 @@ function JobDetail({
     detail?.job.current_version_id === version.id &&
     ['new', 'quoting', 'waiting_on_customer'].includes(detail.job.status)
   const draft = account.draft.value
+  const [replacing, setReplacing] = useState<FactoryDraft>()
+  const confirming = replacing === draft
+  const blocked =
+    account.pending.value || account.uncertain.value || !!draft.copyUncertain
   function revise() {
     if (
       !canRevise ||
@@ -248,9 +253,19 @@ function JobDetail({
       account.pending.peek() ||
       account.uncertain.peek() ||
       account.draft.peek() !== draft ||
-      (draft.parts?.length && !draft.receipt)
+      draft.copyUncertain
     )
       return
+    if (draft.parts?.length && !draft.receipt) {
+      if (draft.jobId === id && draft.jobVersionId === version.id) {
+        back()
+        return
+      }
+      if (!confirming) {
+        setReplacing(draft)
+        return
+      }
+    }
     const fields: Record<string, string> = {}
     const parts = selected.map((item): Part => {
       for (const field of ['material', 'finish', 'quantity', 'notes'] as const)
@@ -316,21 +331,34 @@ function JobDetail({
               ))}
             </dl>
           ))}
-          {canRevise &&
-            (draft.parts?.length && !draft.receipt ? (
-              <span>Finish or clear the draft before revising a job.</span>
-            ) : (
+          {canRevise && (
+            <div className="flex flex-wrap items-center gap-2">
+              {confirming && (
+                <>
+                  <p role="status" className="m-0 w-full">
+                    Discard your unfinished manufacturing submission?
+                  </p>
+                  <ActionButton
+                    Element="button"
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setReplacing(undefined)}
+                  >
+                    Go back
+                  </ActionButton>
+                </>
+              )}
               <ActionButton
                 Element="button"
                 type="button"
-                variant="primary"
-                className="self-start"
-                disabled={account.pending.value || account.uncertain.value}
+                variant={confirming ? 'destructive' : 'primary'}
+                disabled={blocked}
                 onClick={revise}
               >
-                Revise job
+                {confirming ? 'Discard and continue' : 'Revise job'}
               </ActionButton>
-            ))}
+            </div>
+          )}
           <dl className={styles.summary}>
             <dt>Created</dt>
             <dd>

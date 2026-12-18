@@ -64,9 +64,16 @@ function Request({
     (!account || !!state.jobId) && (!part || picking !== undefined)
   const [problem, setProblem] = useState('')
   const [canceling, setCanceling] = useState<FactoryDraft>()
-  const root = binding?.opening.project.value.contents.path
+  const project = binding?.opening.project.value
+  const root = project?.contents.path
+  const source = part?.source ?? state.candidate?.source
   const reset = () => {
-    if (account?.pending.peek() || draft.peek() !== state) return
+    if (
+      account?.lifetime.aborted ||
+      account?.pending.peek() ||
+      draft.peek() !== state
+    )
+      return
     setCanceling(undefined)
     setProblem('')
     draft.value = {}
@@ -79,7 +86,7 @@ function Request({
     : ['Parts', 'Shipping', 'Review']
   useLayoutEffect(() => {
     if (body.current) body.current.scrollTop = 0
-  }, [step, receipt])
+  }, [step, receipt, state.confirmNewJob])
   return (
     <div className={styles.scroll} ref={body}>
       <section className={styles.main}>
@@ -135,6 +142,35 @@ function Request({
               I checked and no submission appeared
             </ActionButton>
           </div>
+        ) : state.confirmNewJob ? (
+          <section className={styles.stack}>
+            <h2 className={styles.title}>{discardQuestion}</h2>
+            <p className="m-0">
+              {source && (
+                <>
+                  Your unfinished submission is for <strong>{source}</strong>.{' '}
+                </>
+              )}
+              Discard it to start a new job
+              {project && (
+                <>
+                  {' '}
+                  in <strong>{project.metadata.title}</strong>
+                </>
+              )}
+              . Your project files and submitted jobs won’t change.
+            </p>
+            <div className={styles.partActions}>
+              <DiscardActions
+                disabled={pending}
+                keep={() => {
+                  if (draft.peek() === state)
+                    draft.value = { ...state, confirmNewJob: undefined }
+                }}
+                discard={reset}
+              />
+            </div>
+          </section>
         ) : receipt ? (
           <section role="status" className={styles.stack}>
             <h2 className={styles.title}>

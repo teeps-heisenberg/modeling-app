@@ -51,10 +51,7 @@ const account = factory({
         provide(factoryJobActionsService, {
           start() {
             const value = state.peek()
-            if ('account' in value) {
-              const { draft, pending } = value.account
-              if (draft.peek().receipt && !pending.peek()) draft.value = {}
-            }
+            if ('account' in value) value.account.requestNewJob()
             const tab = tabs.current.peek()?.selection.peek()
             if (!tab || tab.workspace.defaultScope === 'global') return false
             // A supporting file can enter Manufacture without offering it as its default editor.

@@ -23,6 +23,7 @@ export interface FactoryDraft {
   parts?: Part[]
   // Only Add part promotes a selection into the order.
   candidate?: Part
+  confirmNewJob?: boolean
   // All panes edit one submission. Keep row changes separate until Save part.
   editing?: { part: Part; specs: PartSpecs }
   shipping?: boolean
@@ -144,6 +145,29 @@ export function createFactoryAccount(
     clientFor,
     lifetime: lifetime.signal,
     draft,
+    requestNewJob() {
+      const submission = draft.peek()
+      if (
+        lifetime.signal.aborted ||
+        pending.peek() ||
+        readingPart.peek() ||
+        uncertain.peek() ||
+        submission.copyUncertain ||
+        submission.confirmNewJob
+      )
+        return
+      // Picking a file without adding it or entering details is safe to clear.
+      const unfinished =
+        submission.parts?.length ||
+        submission.jobId ||
+        submission.order ||
+        submission.candidate?.drawings?.length ||
+        Object.keys(submission.fields ?? {}).length
+      draft.value =
+        unfinished && !submission.receipt
+          ? { ...submission, confirmNewJob: true }
+          : {}
+    },
     jobs,
     history,
     rememberSubmission(row: RecentJob) {

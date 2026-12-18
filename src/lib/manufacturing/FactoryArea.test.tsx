@@ -8,6 +8,10 @@ import {
   type Part,
 } from '@src/lib/manufacturing/part'
 import { appHeaderEndItemsFacet } from '@src/lib/appHeader/registry/contract'
+import {
+  authService,
+  type AuthRegistryService,
+} from '@src/lib/auth/registry/contract'
 import { WorkspaceSelectionContext } from '@src/lib/workspaces/WorkspacePicker'
 import {
   cloudStorageService,
@@ -31,13 +35,17 @@ import {
   MemoryRouter,
   RouterProvider,
 } from 'react-router-dom'
-import { createFactoryAccount } from '@src/lib/manufacturing/account'
+import {
+  createFactoryAccount,
+  type FactoryDraft,
+} from '@src/lib/manufacturing/account'
 import { savedPart } from '@src/lib/manufacturing/project'
 import {
   projectSessionService,
   type ProjectSessionService,
 } from '@src/lib/projectSession/next/contract'
 import { libraryProjectWorkspaceFacet } from '@src/lib/home/registry/contract'
+import workspaces from '@src/lib/workspaces/registry'
 import { createTabActions } from '@src/lib/workspaces/tabActions'
 import {
   createWorkspaceTabs,
@@ -814,6 +822,167 @@ it.each(['switching files', 'closing the Area'])(
     expect(request).toHaveBeenCalledTimes(2)
   }
 )
+
+async function newJobFromLocalProject(draft: FactoryDraft) {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const request = vi.fn(async () => Response.json({ items: [] }))
+  vi.stubGlobal('fetch', request)
+  registry = new Registry()
+  await registry.configure([
+    workspaces,
+    manufacture,
+    provide(projectSessionService, projects),
+    provide(routerService, createRouterRegistryService()),
+    provide(authService, {
+      user: signal({ id: 'test' }),
+      token: signal('test'),
+      isLoggedIn: signal(true),
+    } as unknown as AuthRegistryService),
+  ])
+  const state = registry.required(factoryService).peek()
+  if (!('account' in state)) throw new Error('Missing Manufacturing account')
+  const { account } = state
+  vi.spyOn(account, 'catalog').mockResolvedValue({
+    materials: ['Aluminum'],
+    finishes: ['Anodized'],
+    addresses: [],
+  })
+  account.draft.value = draft
+  const root = '/Fixture'
+  const opening = projects.openProject({
+    contents: {
+      name: 'Fixture',
+      path: root,
+      children: [
+        { name: 'main.kcl', path: '/Fixture/main.kcl', children: null },
+      ],
+    },
+    metadata: { title: 'Fixture', readWriteAccess: true },
+  })
+  const tabs = registry.required(workspaceTabsService)
+  const select = vi.fn()
+  tabs.visitProject(
+    {
+      scope: 'file',
+      file: { project: { kind: 'local', path: root }, path: 'main.kcl' },
+    },
+    opening,
+    projects.retain,
+    'manufacture-kcl'
+  )
+  const tabId = tabs.activeId.peek()
+  if (!tabId) throw new Error('Missing tab')
+  const workspace = registry
+    .get(workspaceDefinitionsFacet)
+    .find(({ workspace }) => workspace.id === 'manufacture-kcl')?.workspace
+  if (!workspace) throw new Error('Missing Manufacture workspace')
+  const arrangement = createArrangement(workspace)
+  onTestFinished(
+    tabs.connectSelection(() => ({
+      tabId,
+      workspace,
+      arrangement,
+      options: [workspace],
+      select,
+    }))
+  )
+  render(
+    <>
+      <ManufacturingArea />
+      <ProjectFactoryArea opening={opening} />
+    </>
+  )
+  return { account, request, select }
+}
+
+it('starts a new job in the active project after selecting a model elsewhere without adding it', async () => {
+  const candidate = cloudPart('main.kcl')
+  const { request, select } = await newJobFromLocalProject({
+    candidate,
+    projectRoot: candidate.project.root,
+  })
+  const picker = await screen.findByRole('combobox', { name: 'Project Files' })
+  expect(picker).toBeDisabled()
+  expect(screen.getByText('No parts added yet.')).toBeVisible()
+  expect(screen.getByText(/Parts from other projects/)).toBeVisible()
+  const before = request.mock.calls.length
+  clickButton('Submit a New Job')
+  expect(select).toHaveBeenCalledWith('manufacture-kcl', 'factory.part')
+  expect(picker).toBeEnabled()
+  expect(picker).toHaveValue('')
+  expect(screen.getByRole('heading', { name: 'Fixture' })).toBeVisible()
+  expect(screen.getByRole('option', { name: 'main.kcl' })).toBeEnabled()
+  expect(screen.queryByText(/Parts from other projects/)).toBeNull()
+  expect(request).toHaveBeenCalledTimes(before)
+})
+
+it.each(['specs', 'PDF', 'added part', 'revision'])(
+  'asks before replacing a submission with %s from another project',
+  async (kind) => {
+    const part = cloudPart('main.kcl')
+    const draft: FactoryDraft =
+      kind === 'specs'
+        ? { candidate: part, fields: { 'main.kcl:notes': 'Keep these notes' } }
+        : kind === 'PDF'
+          ? {
+              candidate: {
+                ...part,
+                drawings: [{ path: 'detail:rev2.pdf', version: 'save' }],
+              },
+            }
+          : {
+              parts: [part],
+              fields: partSpecFields(part.entry),
+              jobId: kind === 'revision' ? 'sent-job' : undefined,
+            }
+    const { account, request } = await newJobFromLocalProject(draft)
+    const start = () => clickButton('Submit a New Job')
+    const reads = request.mock.calls.length
+    start()
+    expect(
+      screen.getByText('Discard your unfinished manufacturing submission?')
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Go back' })).toHaveFocus()
+    clickButton('Go back')
+    expect(account.draft.peek()).toEqual(draft)
+    start()
+    clickButton('Discard and continue')
+    const picker = await screen.findByRole('combobox', {
+      name: 'Project Files',
+    })
+    expect(picker).toBeEnabled()
+    expect(picker).toHaveValue('')
+    expect(screen.getByRole('heading', { name: 'Fixture' })).toBeVisible()
+    expect(screen.getByText('No parts added yet.')).toBeVisible()
+    expect(account.draft.peek()).toEqual({})
+    expect(request).toHaveBeenCalledTimes(reads)
+  }
+)
+
+it('does not discard a pending or unconfirmed submission on a new job request', async () => {
+  const draft = { candidate: cloudPart('main.kcl') }
+  const { account } = await newJobFromLocalProject(draft)
+  for (const blocker of [account.pending, account.uncertain]) {
+    act(() => {
+      blocker.value = true
+    })
+    clickButton('Submit a New Job')
+    expect(account.draft.peek()).toBe(draft)
+    act(() => {
+      blocker.value = false
+    })
+  }
+  const uncertainCopy = { ...draft, copyUncertain: true }
+  act(() => {
+    account.draft.value = uncertainCopy
+  })
+  clickButton('Submit a New Job')
+  expect(account.draft.peek()).toBe(uncertainCopy)
+  expect(screen.getByText('Check your Zoo Cloud library')).toBeVisible()
+})
 
 it('keeps a pending part tied to its source project when filenames match', async () => {
   const projects = createProjectSessionService({

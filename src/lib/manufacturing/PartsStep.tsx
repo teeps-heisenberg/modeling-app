@@ -1,7 +1,11 @@
 import { useSignals } from '@preact/signals-react/runtime'
 import { ActionButton } from '@src/components/ActionButton'
 import { CustomIcon } from '@src/components/CustomIcon'
-import type { FactoryAccount } from '@src/lib/manufacturing/account'
+import type {
+  FactoryAccount,
+  FactoryDraft,
+  PartSpecs,
+} from '@src/lib/manufacturing/account'
 import { type Catalog, lineForPart } from '@src/lib/manufacturing/api'
 import { type Binding, usePartPicker } from '@src/lib/manufacturing/PartPicker'
 import {
@@ -27,17 +31,6 @@ const otherProject = "Parts from other projects aren't supported at this time."
 const refreshParts =
   'The saved project version changed. Remove the earlier parts and choose them again from Project Files.'
 const changedDraft = 'The quote changed in another pane. Try again.'
-
-interface Specs {
-  fields: Readonly<Record<string, string>>
-  pdfs: readonly string[]
-}
-
-interface Choice {
-  entry: string
-  part?: Part
-  specs?: Specs
-}
 
 function fieldName(entry: string, key: string) {
   return `${entry}:${key}`
@@ -70,7 +63,7 @@ function partSpecs(part: Part, fields: Readonly<Record<string, string>> = {}) {
   }
 }
 
-function hasEdits(specs: Specs, saved: Specs) {
+function hasEdits(specs: PartSpecs, saved: PartSpecs) {
   return (
     specKeys.some((key) => specs.fields[key] !== saved.fields[key]) ||
     specs.pdfs.length !== saved.pdfs.length ||
@@ -92,9 +85,13 @@ export function PartsStep({
   useSignals()
   const draft = account.draft.value
   const parts = draft.parts ?? []
-  const [choice, setChoice] = useState<Choice>()
-  const first = parts[0] ?? draft.candidate
-  const [edit, setEdit] = useState<{ part: Part; saved: Specs; specs: Specs }>()
+  const { candidate, editing: edit } = draft
+  const first = parts[0] ?? candidate
+  // Only the request belongs to the initiating picker. Its result is shared.
+  const [request, setRequest] = useState<{
+    entry: string
+    draft: FactoryDraft
+  }>()
   const [problem, setProblem] = useState('')
   const [feedback, setFeedback] = useState('')
   const form = useRef<HTMLFormElement>(null)
@@ -133,7 +130,13 @@ export function PartsStep({
           setProblem(issue)
           return
         }
-        setChoice({ entry: part.entry, part, specs: partSpecs(part) })
+        account.draft.value = {
+          ...draft,
+          candidate: part,
+          fields: withoutCandidate(),
+          projectRoot,
+        }
+        setRequest(undefined)
       },
     })
 
@@ -177,36 +180,36 @@ export function PartsStep({
         ? `Zoo Cloud · ${account.owner}`
         : 'Zoo Cloud'
     : 'Local'
-  const handoff = draft.candidate
-  const selection =
-    choice ??
-    (handoff && {
-      entry: handoff.entry,
-      part: handoff,
-      specs: partSpecs(handoff, draft.fields),
-    })
-  const duplicate = parts.find(({ entry }) => entry === selection?.entry)
-  const part = edit?.part ?? selection?.part
-  const specs = edit?.specs ?? selection?.specs
-  const dirty = !!edit && hasEdits(edit.specs, edit.saved)
+  const requested = request?.draft === draft ? request.entry : undefined
+  const selection = requested ?? candidate?.entry
+  const duplicate = parts.find(({ entry }) => entry === selection)
+  const part = edit?.part ?? (requested ? undefined : candidate)
+  const specs = edit?.specs ?? (part && partSpecs(part, draft.fields))
+  const dirty =
+    !!edit && hasEdits(edit.specs, partSpecs(edit.part, draft.fields))
   const pdfs = availablePDFs(part)
   const staleDrawing =
     part?.drawings?.some((drawing) => !currentDrawing(part, drawing)) ?? false
   const canPick = !!project && !foreignProject && entries.length > 0
   const modelValue =
-    selection && entries.includes(selection.entry) ? selection.entry : ''
+    selection && !foreignProject && entries.includes(selection) ? selection : ''
   const unavailableEntry = !!selection && !modelValue
-  const readingError = selection && !selection.part && !duplicate && error
+  const readingError = requested && !duplicate && error
   const showSpecs =
     !!part &&
     !!specs &&
     (!!edit || (!foreignProject && !duplicate && !unavailableEntry))
 
-  // An uncommitted model belongs to the workspace that read it.
+  // A canceled file read must leave the picker ready to select that file again.
   useLayoutEffect(() => {
-    setChoice(undefined)
+    setRequest(undefined)
     setProblem('')
-  }, [binding?.opening, project?.contents.path, project?.storage?.projectId])
+  }, [
+    binding?.opening,
+    binding?.activePath,
+    project?.contents.path,
+    project?.storage?.projectId,
+  ])
 
   useLayoutEffect(() => {
     if (problem) alert.current?.focus()
@@ -221,10 +224,23 @@ export function PartsStep({
     focusEdit.current = undefined
   }, [edit?.part])
 
+  function withoutCandidate() {
+    if (!candidate) return draft.fields
+    const fields = { ...draft.fields }
+    for (const key of specKeys) delete fields[fieldName(candidate.entry, key)]
+    return fields
+  }
+
   function clearSelection(focus: 'picker' | 'next' = 'picker') {
     if (!canWrite() || busy) return
-    if (handoff) account.draft.value = { ...draft, candidate: undefined }
-    setChoice(undefined)
+    if (candidate)
+      account.draft.value = {
+        ...draft,
+        candidate: undefined,
+        fields: withoutCandidate(),
+        projectRoot: parts[0]?.project.root,
+      }
+    setRequest(undefined)
     setProblem('')
     if (focus === 'next' && parts.length) nextButton.current?.focus()
     else if (canPick) modelSelect.current?.focus()
@@ -238,7 +254,19 @@ export function PartsStep({
       return
     }
     if (!entries.includes(entry)) return
-    setChoice({ entry })
+    if (
+      candidate &&
+      hasEdits(
+        partSpecs(candidate, draft.fields),
+        partSpecs({ ...candidate, drawings: [] })
+      )
+    ) {
+      setProblem(
+        'Add this part or clear the selection before choosing another model.'
+      )
+      return
+    }
+    setRequest({ entry, draft })
     setProblem('')
     setFeedback('')
     if (!parts.some((item) => item.entry === entry))
@@ -255,10 +283,12 @@ export function PartsStep({
       setProblem('Save or cancel your changes before editing another part.')
       return
     }
-    if (quantity && selection?.entry === part.entry) clearSelection()
-    const saved = partSpecs(part, draft.fields)
+    if (quantity) setRequest(undefined)
     focusEdit.current = quantity ? 'quantity' : 'heading'
-    setEdit({ part, saved, specs: saved })
+    account.draft.value = {
+      ...draft,
+      editing: { part, specs: partSpecs(part, draft.fields) },
+    }
     setProblem('')
     setFeedback('')
   }
@@ -273,18 +303,34 @@ export function PartsStep({
       parts: remaining,
       fields,
       order: undefined,
-      projectRoot: remaining[0]?.project?.root ?? handoff?.project?.root,
+      projectRoot: remaining[0]?.project?.root ?? candidate?.project.root,
+      editing: edit?.part === part ? undefined : edit,
     }
-    if (edit?.part === part) setEdit(undefined)
-    if (selection?.entry === part.entry && !selection.part) setChoice(undefined)
+    setRequest(undefined)
     setProblem('')
     setFeedback(`Removed ${part.entry}.`)
   }
 
-  function changeSpecs(next: Specs) {
+  function changeSpecs(next: PartSpecs) {
     if (!canWrite() || !part) return
-    if (edit) setEdit({ ...edit, specs: next })
-    else setChoice({ entry: part.entry, part, specs: next })
+    if (edit) {
+      account.draft.value = { ...draft, editing: { ...edit, specs: next } }
+    } else {
+      const fields = { ...draft.fields }
+      for (const key of specKeys)
+        fields[fieldName(part.entry, key)] = next.fields[key] ?? ''
+      account.draft.value = {
+        ...draft,
+        candidate: {
+          ...part,
+          drawings: next.pdfs.map((path) => ({
+            path,
+            version: part.project.version,
+          })),
+        },
+        fields,
+      }
+    }
     setProblem('')
   }
 
@@ -357,13 +403,13 @@ export function PartsStep({
       parts: edit
         ? parts.map((item) => (item === edit.part ? picked : item))
         : [...parts, picked],
-      candidate: edit ? handoff : undefined,
+      candidate: edit ? candidate : undefined,
+      editing: undefined,
       fields,
       projectRoot: picked.project.root,
       order: undefined,
     }
-    if (edit) setEdit(undefined)
-    else setChoice(undefined)
+    setRequest(undefined)
     setProblem('')
     setFeedback(
       edit ? `Updated ${picked.entry}.` : `Added ${picked.entry} to this job.`
@@ -378,7 +424,7 @@ export function PartsStep({
       return
     }
     if (selection) {
-      if (edit) setEdit(undefined)
+      if (edit) account.draft.value = { ...draft, editing: undefined }
       setProblem(
         duplicate
           ? 'This model is already in the job. Edit its quantity or clear the selection to continue.'
@@ -646,7 +692,8 @@ export function PartsStep({
                     type="button"
                     variant="ghost"
                     onClick={() => {
-                      setEdit(undefined)
+                      if (!canWrite()) return
+                      account.draft.value = { ...draft, editing: undefined }
                       setProblem('')
                       heading.current?.focus()
                     }}

@@ -470,6 +470,14 @@ it('updates prefilled specs without adding a row or recapturing the pending mode
   fireEvent.change(screen.getByLabelText('Quantity'), {
     target: { value: '5' },
   })
+  expect(account.draft.peek().fields?.['flange.kcl:quantity']).toBe('5')
+  act(() => {
+    account.draft.value = {
+      ...account.draft.peek(),
+      fields: { ...account.draft.peek().fields, 'flange.kcl:quantity': '6' },
+    }
+  })
+  expect(screen.getByLabelText('Quantity')).toHaveValue(6)
   fireEvent.click(
     screen.getByRole('button', { name: 'Manufacture your design' })
   )
@@ -477,7 +485,7 @@ it('updates prefilled specs without adding a row or recapturing the pending mode
   expect(account.draft.peek().candidate).toBe(draft.candidate)
   expect(account.draft.peek().parts).toBeUndefined()
   expect(account.draft.peek().fields).toEqual({
-    'flange.kcl:quantity': '5',
+    'flange.kcl:quantity': '6',
     'flange.kcl:notes': 'Keep the drawing',
   })
   expect(imports).not.toHaveBeenCalled()

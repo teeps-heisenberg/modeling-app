@@ -307,7 +307,12 @@ export function JobForm({
       return
     if (shipping && (!parts.length || draft.candidate)) return
     setError('')
-    account.draft.value = { ...draft, order: undefined, shipping }
+    account.draft.value = {
+      ...draft,
+      editing: undefined,
+      order: undefined,
+      shipping,
+    }
   }
   const drawingPending = parts.some((part) =>
     part.drawings?.some((file) => file.pending)

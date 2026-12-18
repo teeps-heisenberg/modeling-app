@@ -13,12 +13,19 @@ import {
   type submittedModels,
 } from '@src/lib/manufacturing/api'
 
+export interface PartSpecs {
+  fields: Readonly<Record<string, string>>
+  pdfs: readonly string[]
+}
+
 // The selected parts are snapshots, independent of the current editor.
 // Keep one quote in memory for this signed-in account across project changes.
 export interface FactoryDraft {
   parts?: Part[]
   // Only Add part promotes a selection into the order.
   candidate?: Part
+  // All panes edit one submission. Keep row changes separate until Save part.
+  editing?: { part: Part; specs: PartSpecs }
   shipping?: boolean
   copyUncertain?: boolean
   picking?: number

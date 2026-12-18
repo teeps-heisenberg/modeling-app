@@ -396,18 +396,32 @@ it('shows local KCL helpers and byte sizes only in Review', async () => {
   expect(submit).not.toHaveBeenCalled()
 })
 
-function clickButton(name: string) {
-  fireEvent.click(screen.getByRole('button', { name }))
+type QuoteQueries = Pick<
+  typeof screen,
+  'getByRole' | 'getByLabelText' | 'getByText' | 'findByRole'
+>
+
+function clickButton(name: string, scope: QuoteQueries = screen) {
+  fireEvent.click(scope.getByRole('button', { name }))
 }
 
-function fillField(name: string, value: string) {
-  fireEvent.change(screen.getByLabelText(name), { target: { value } })
+function fillField(name: string, value: string, scope: QuoteQueries = screen) {
+  fireEvent.change(scope.getByLabelText(name), { target: { value } })
 }
 
-function chooseSupportingPdf(path: string) {
-  const summary = screen.getByText(/Supporting PDFs \(optional\)/i)
+function chooseSupportingPdf(path: string, scope: QuoteQueries = screen) {
+  const summary = scope.getByText(/Supporting PDFs \(optional\)/i)
   if (!summary.closest('details')?.open) fireEvent.click(summary)
-  return screen.getByRole<HTMLInputElement>('checkbox', { name: path })
+  return scope.getByRole<HTMLInputElement>('checkbox', { name: path })
+}
+
+async function chooseModel(entry: string, scope: QuoteQueries = screen) {
+  fireEvent.change(
+    await scope.findByRole('combobox', { name: 'Project Files' }),
+    {
+      target: { value: entry },
+    }
+  )
 }
 
 function partSpecFields(...entries: string[]) {
@@ -500,6 +514,20 @@ function openAssembly(
   }
 }
 
+function assemblyResponse(files: string[], revision = 'save') {
+  return Response.json({
+    id: cloudProjectId,
+    title: 'Assembly',
+    revision,
+    access: { scope: 'personal', can_edit: true },
+    files: files.map((relative_path) => ({
+      relative_path,
+      file_role: 'project_file',
+      byte_size: 27,
+    })),
+  })
+}
+
 it('starts with a blank Parts chooser and only commits explicitly added models', async () => {
   const projects = createProjectSessionService({
     readFile: vi.fn(),
@@ -514,19 +542,7 @@ it('starts with a blank Parts chooser and only commits explicitly added models',
     'pin.step',
   ]
   const area = openAssembly(projects, { files })
-  const request = vi.fn<typeof fetch>(async () =>
-    Response.json({
-      id: cloudProjectId,
-      title: 'Assembly',
-      revision: 'save',
-      access: { scope: 'personal', can_edit: true },
-      files: files.map((relative_path) => ({
-        relative_path,
-        file_role: 'project_file',
-        byte_size: 27,
-      })),
-    })
-  )
+  const request = vi.fn<typeof fetch>(async () => assemblyResponse(files))
   vi.stubGlobal('fetch', request)
   render(area('pin.kcl'))
   const picker = () => screen.getByRole('combobox', { name: 'Project Files' })
@@ -609,6 +625,183 @@ it('starts with a blank Parts chooser and only commits explicitly added models',
   expect(request.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(
     false
   )
+})
+
+it('shares pending part specs across Areas and blocks Shipping while either Area has unsaved edits', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  await projectQuote(projects)
+  const files = ['pin.kcl', 'dimensions.pdf']
+  const area = openAssembly(projects, { files })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => assemblyResponse(files))
+  )
+  const view = () =>
+    render(
+      <>
+        <section aria-label="Left Manufacturing Area">
+          {area('pin.kcl')}
+        </section>
+        <section aria-label="Right Manufacturing Area">
+          {area('pin.kcl')}
+        </section>
+      </>
+    )
+  const pane = (name: 'Left' | 'Right') =>
+    within(screen.getByRole('region', { name: name + ' Manufacturing Area' }))
+
+  const first = view()
+  await chooseModel('pin.kcl', pane('Left'))
+  await pane('Left').findByLabelText('Material')
+  fillField('Material', 'Aluminum', pane('Left'))
+  fillField('Finish', 'Anodized', pane('Left'))
+  fillField('Quantity', '7', pane('Left'))
+  fillField('Notes (optional)', 'Deburr edges', pane('Right'))
+  fireEvent.click(chooseSupportingPdf('dimensions.pdf', pane('Left')))
+  expect(
+    pane('Right').getByRole('combobox', { name: 'Project Files' })
+  ).toHaveValue('pin.kcl')
+  expect(pane('Right').getByLabelText('Quantity')).toHaveValue(7)
+  expect(pane('Left').getByLabelText('Notes (optional)')).toHaveValue(
+    'Deburr edges'
+  )
+  expect(chooseSupportingPdf('dimensions.pdf', pane('Right'))).toBeChecked()
+  expect(screen.queryByRole('button', { name: 'Edit pin.kcl' })).toBeNull()
+
+  first.unmount()
+  view()
+  expect(await pane('Right').findByLabelText('Quantity')).toHaveValue(7)
+  expect(pane('Right').getByLabelText('Notes (optional)')).toHaveValue(
+    'Deburr edges'
+  )
+  expect(chooseSupportingPdf('dimensions.pdf', pane('Right'))).toBeChecked()
+  clickButton('Add part', pane('Right'))
+  const row = await pane('Left').findByRole('button', { name: 'Edit pin.kcl' })
+  expect(row.closest('li')).toHaveTextContent('dimensions.pdf')
+
+  fireEvent.click(row)
+  fillField('Quantity', '12', pane('Left'))
+  expect(pane('Right').getByLabelText('Quantity')).toHaveValue(12)
+  clickButton('Next: Shipping', pane('Right'))
+  expect(await pane('Right').findByRole('alert')).toHaveTextContent(
+    /save or cancel/i
+  )
+  expect(screen.queryByLabelText('Recipient')).toBeNull()
+  expect(pane('Left').getByLabelText('Quantity')).toHaveValue(12)
+  fillField('Quantity', '7', pane('Right'))
+  clickButton('Next: Shipping', pane('Left'))
+  await waitFor(() =>
+    expect(screen.getAllByLabelText('Recipient')).toHaveLength(2)
+  )
+})
+
+it('resets an aborted read when switching files in the same project and allows retry', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  await projectQuote(projects)
+  const files = ['pin.kcl', 'spacer.kcl']
+  const area = openAssembly(projects, { files })
+  const response = Promise.withResolvers<Response>()
+  const request = vi
+    .fn<typeof fetch>(async () => assemblyResponse(files))
+    .mockReturnValueOnce(response.promise)
+  vi.stubGlobal('fetch', request)
+
+  const view = render(area('pin.kcl'))
+  await chooseModel('pin.kcl')
+  await screen.findByText(/reading part/i)
+  view.rerender(area('spacer.kcl'))
+  await act(async () => {
+    response.resolve(assemblyResponse(files))
+    await response.promise
+  })
+  expect(screen.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
+    ''
+  )
+  expect(screen.queryByText(/reading part/i)).toBeNull()
+  expect(screen.queryByLabelText('Quantity')).toBeNull()
+  await chooseModel('pin.kcl')
+  expect(await screen.findByLabelText('Quantity')).toHaveValue(1)
+  expect(screen.getByRole('button', { name: 'Add part' })).toBeVisible()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a Design handoff tied to its source project when filenames match', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const account = await projectQuote(projects)
+  account.draft.value = {
+    candidate: cloudPart('pin.kcl'),
+    fields: { ...partSpecFields('pin.kcl'), 'pin.kcl:notes': 'Deburr edges' },
+  }
+  const other = () =>
+    openAssembly(projects, {
+      root: '/Other',
+      id: '2b26ef44-a293-4de9-97eb-f464fac01100',
+      files: ['pin.kcl'],
+    })('pin.kcl')
+
+  const view = render(other())
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    /parts from other projects aren.t supported/i
+  )
+  expect(screen.getByRole('combobox', { name: 'Project Files' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Next: Shipping' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Clear selection' })).toBeEnabled()
+
+  view.rerender(openAssembly(projects)('pin.kcl'))
+  expect(await screen.findByLabelText('Quantity')).toHaveValue(3)
+  expect(screen.getByLabelText('Notes (optional)')).toHaveValue('Deburr edges')
+  expect(screen.queryByRole('button', { name: 'Edit pin.kcl' })).toBeNull()
+  view.rerender(other())
+  const clear = await screen.findByRole('button', { name: 'Clear selection' })
+  fireEvent.click(clear)
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Clear selection' })).toBeNull()
+  )
+  expect(screen.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
+    ''
+  )
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('keeps the first saved version pinned when a later choice finds a newer version', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const account = await projectQuote(projects)
+  account.draft.value = {
+    parts: [cloudPart('pin.kcl')],
+    fields: partSpecFields('pin.kcl'),
+  }
+  const files = ['pin.kcl', 'bracket.kcl']
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => assemblyResponse(files, 'new-save'))
+  )
+  render(openAssembly(projects, { files })('pin.kcl'))
+
+  await chooseModel('bracket.kcl')
+  expect(await screen.findByRole('alert')).toHaveTextContent(/version/i)
+  expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Edit pin.kcl' })).toBeVisible()
+  const clear = screen.queryByRole('button', { name: 'Clear selection' })
+  if (clear) fireEvent.click(clear)
+  await advanceToShipping()
+  fillFactoryShipping()
+  clickButton('Next: Review')
+  await screen.findByRole('button', { name: 'Confirm and submit' })
+  expect(screen.getByText('Saved version save')).toBeVisible()
+  expect(screen.queryByText('Saved version new-save')).toBeNull()
 })
 
 it('keeps the committed parts when browsing a different project', async () => {

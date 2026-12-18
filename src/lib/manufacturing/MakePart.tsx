@@ -114,7 +114,7 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
   const editSpecs = matchingCandidate && !matchingPart
   const conflict = !!selected && !!existing && !alreadySelected
   const confirming = conflict && replace === draft && !blocked
-  const fields = { ...(editSpecs ? draft?.fields : undefined), ...edits }
+  const fields = editSpecs ? (draft?.fields ?? {}) : edits
 
   function canPrepare(entry: string) {
     const tab = tabs.items
@@ -164,16 +164,8 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
         else if (!selected) void open(draft?.receipt ? {} : undefined)
         else if (!canPrepare(selected))
           setProblem('The model or quote changed. Try again.')
-        else if (alreadySelected) {
-          void open(
-            editSpecs && Object.keys(edits).length
-              ? {
-                  ...draft,
-                  fields,
-                }
-              : undefined
-          )
-        } else if (conflict) setReplace(draft)
+        else if (alreadySelected) void open()
+        else if (conflict) setReplace(draft)
         else void chooseProjectPart()
       }}
     >
@@ -278,9 +270,17 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
               entry={selected}
               fields={fields}
               busy={busy}
-              edit={(name, value) =>
-                setEdits((values) => ({ ...values, [name]: value }))
-              }
+              edit={(name, value) => {
+                if (!editSpecs) {
+                  setEdits((values) => ({ ...values, [name]: value }))
+                  return
+                }
+                if (!canPrepare(selected)) return
+                account.draft.value = {
+                  ...draft,
+                  fields: { ...draft?.fields, [name]: value },
+                }
+              }}
             />
           ) : null}
           {(error || problem) && (

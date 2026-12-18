@@ -103,7 +103,10 @@ export function usePartPicker({
   const [localRead] = useState(() => signal<AbortSignal>())
   const readingPart = revision ? localRead : (account?.readingPart ?? localRead)
   const busy = !!readingPart.value
-  const [status, setStatus] = useState<{ scope: typeof scope; error: string }>()
+  const [status, setStatus] = useState<{
+    scope: typeof scope
+    error: string | Error
+  }>()
   const task = useRef<{ scope: typeof scope; controller: AbortController }>(
     undefined
   )
@@ -168,7 +171,7 @@ export function usePartPicker({
       )
     }
 
-    let error: string | undefined
+    let error: string | Error | undefined
     try {
       signal.throwIfAborted()
       if (!stillOwnsSelection()) {
@@ -239,7 +242,7 @@ export function usePartPicker({
       )
       if (signal.aborted) return
       if (!validChoice()) error = changed
-      else if (isErr(checked)) error = checked.message
+      else if (isErr(checked)) error = checked
       else {
         const { pdfs, transferToOrgId } = part.project
         select(
@@ -333,11 +336,7 @@ export function PartPicker({
         )}
       </section>
       {busy && <output>Reading part…</output>}
-      {error && (
-        <div role="alert">
-          <ModelError message={error} />
-        </div>
-      )}
+      {error && <ModelError issue={error} />}
     </div>
   )
 }

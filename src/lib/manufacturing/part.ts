@@ -38,6 +38,17 @@ export function needsCloudLibrary(part: Part | undefined) {
   return !!source && (!source.id || !!source.transferToOrgId)
 }
 
+export class MultipleSolidsError extends Error {
+  readonly entry: string
+  readonly project: Pick<Part['project'], 'root' | 'id'>
+
+  constructor({ entry, project }: Part) {
+    super(entry + ' contains multiple solid bodies.')
+    this.entry = entry
+    this.project = { root: project.root, id: project.id }
+  }
+}
+
 export const partExtension = /\.kcl$/i
 export const stepExtension = /\.ste?p$/i
 export const foreignImportMessage =
@@ -47,7 +58,7 @@ const projectOnly =
   'Add KCL files to a project and choose a model from Project Files. Use the Zoo Manufacturing web portal for STEP or STP files.'
 
 export function sameProject(
-  a: Part['project'],
+  a: Pick<Part['project'], 'root' | 'id'>,
   b: Pick<Part['project'], 'root' | 'id'>
 ) {
   return a.id === b.id && (!!a.id || a.root === b.root)

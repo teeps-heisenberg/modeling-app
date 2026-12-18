@@ -3,7 +3,15 @@ import noopfs from '@src/lib/fs-zds/noopfs'
 import { createCloudProjectsServices } from '@src/lib/cloudProjects/service'
 import type * as CloudApi from '@src/lib/cloudProjects/runtime/api'
 import type { checkBodies as checkJobBodies } from '@src/lib/manufacturing/bodyCheck'
-import { foreignImportMessage, type Part } from '@src/lib/manufacturing/part'
+import {
+  foreignImportMessage,
+  MultipleSolidsError,
+  type Part,
+} from '@src/lib/manufacturing/part'
+import {
+  workspaceVisibility,
+  workspaceVisibilityService,
+} from '@src/lib/workspaces/registry/visibility'
 import { appHeaderEndItemsFacet } from '@src/lib/appHeader/registry/contract'
 import {
   authService,
@@ -22,7 +30,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
-import { contribute, provide, Registry, slot } from 'plankton'
+import { contribute, type Extension, provide, Registry, slot } from 'plankton'
 import ModalContainer from 'react-modal-promise'
 import { onTestFinished, afterEach, expect, it, vi } from 'vitest'
 import {
@@ -451,12 +459,14 @@ function testCloud() {
 
 async function projectQuote(
   projects?: ProjectSessionService,
-  savedRevision?: () => string | undefined
+  savedRevision?: () => string | undefined,
+  extensions: readonly Extension[] = []
 ) {
   registry = new Registry()
   const account = createFactoryAccount('test', false, 'Personal')
   onTestFinished(() => account.dispose())
   await registry.configure([
+    ...extensions,
     ...(projects ? [editors, provide(projectSessionService, projects)] : []),
     ...(savedRevision
       ? [provide(cloudStorageService, { ...testCloud(), savedRevision })]
@@ -1076,7 +1086,27 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
     readFile: vi.fn(),
     writeFile: vi.fn(),
   })
-  const account = await projectQuote(projects)
+  const account = await projectQuote(projects, undefined, [
+    workspaceVisibility,
+    contribute(workspaceAreasFacet, () => ({
+      id: 'ttc',
+      label: 'Zookeeper',
+      scope: 'project' as const,
+      icon: 'sparkles' as const,
+      Component: () => null,
+    })),
+  ])
+  const visibility = registry.required(workspaceVisibilityService)
+  const arrangement = createArrangement({
+    id: 'manufacture-kcl',
+    label: 'Manufacture',
+    defaultVersion: 1,
+    defaultScope: 'file',
+    layout: area('chat', 'project', 'ttc', true),
+  })
+  onTestFinished(visibility.attach(arrangement))
+  const navigate = vi.fn()
+  registry.required(routerService).setNavigate(navigate)
   account.draft.value = {
     parts: [cloudPart('pin.kcl')],
     fields: partSpecFields('pin.kcl'),
@@ -1094,19 +1124,24 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
   expect(screen.queryByLabelText('Material')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
   await act(async () => {
-    validation.resolve(
-      new Error(
-        entry + ' contains multiple solid bodies. Parts you hide still count.'
-      )
-    )
+    validation.resolve(new MultipleSolidsError(checkBodies.mock.calls[0][2][0]))
   })
 
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    entry + ' contains multiple solid bodies.'
-  )
-  expect(screen.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
-    ''
-  )
+  const warning = await screen.findByRole('alert')
+  expect(warning).toHaveTextContent('One solid body per part')
+  expect(warning).toHaveTextContent(entry + ' contains multiple solid bodies.')
+  expect(warning).toHaveTextContent('Hidden solids count.')
+  const picker = screen.getByRole('combobox', { name: 'Project Files' })
+  expect(picker).toHaveValue('')
+  expect(picker).toHaveAttribute('aria-describedby', warning.id)
+  expect(picker).toBeInvalid()
+  const draft = account.draft.peek()
+  expect(visibility.isOpen('ttc')).toBe(false)
+  clickButton('Open Zookeeper for help')
+  expect(visibility.isOpen('ttc')).toBe(true)
+  expect(await screen.findByText(/How can I split bracket.kcl/)).toBeVisible()
+  expect(navigate).not.toHaveBeenCalled()
+  expect(account.draft.peek()).toBe(draft)
   expect(screen.queryByLabelText('Material')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
   expect(account.draft.peek().candidate).toBeUndefined()
@@ -1118,6 +1153,8 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
   expect(await screen.findByLabelText('Material')).toBeEnabled()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(account.draft.peek().candidate?.project.version).toBeUndefined()
+  expect(screen.queryByText(/How can I split/)).toBeNull()
+  expect(screen.getByRole('combobox', { name: 'Project Files' })).toBeValid()
   expect(
     checkBodies.mock.calls.map(([, , parts]) =>
       parts.map(({ entry, project }) => [entry, project.version])
@@ -1354,6 +1391,9 @@ it('preserves the draft and retries body validation after a rejected confirmatio
 
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent(foreignImportMessage)
+  expect(
+    screen.queryByRole('button', { name: 'Open Zookeeper for help' })
+  ).toBeNull()
   expect(
     within(alert).getByRole('link', { name: 'Zoo Manufacturing web portal' })
   ).toBeVisible()

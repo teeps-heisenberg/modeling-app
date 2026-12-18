@@ -3,7 +3,18 @@ import {
   type ActionButtonVariant,
 } from '@src/components/actionButtonStyles'
 import { CustomIcon } from '@src/components/CustomIcon'
-import { foreignImportMessage } from '@src/lib/manufacturing/part'
+import { ActionButton } from '@src/components/ActionButton'
+import { useSignals } from '@preact/signals-react/runtime'
+import { useApp } from '@src/lib/boot'
+import {
+  foreignImportMessage,
+  MultipleSolidsError,
+  sameProject,
+} from '@src/lib/manufacturing/part'
+import { projectSessionService } from '@src/lib/projectSession/next/contract'
+import { workspaceAreasFacet } from '@src/lib/workspaces/registry/contract'
+import { workspaceVisibilityService } from '@src/lib/workspaces/registry/visibility'
+import { isErr } from '@src/lib/trap'
 import { openExternalBrowserIfDesktop } from '@src/lib/openWindow'
 import { withSiteBaseURL } from '@src/lib/withBaseURL'
 import styles from './Factory.module.css'
@@ -53,9 +64,93 @@ export function UploadPortal() {
   )
 }
 
-export function ModelError({ message }: { message: string }) {
+function revealError(element: HTMLDivElement | null) {
+  element?.scrollIntoView({ block: 'nearest' })
+}
+
+function SolidHelp({ issue }: { issue: MultipleSolidsError }) {
+  useSignals()
+  const { registry } = useApp()
+  const sessions = registry.optional(projectSessionService)
+  const opening = sessions?.currentSession.value
+  const project = opening?.project.value
+  const visibility = registry.optional(workspaceVisibilityService)
+  const chat = registry
+    .observe(workspaceAreasFacet)
+    .value.find((area) => area.scope === 'project' && area.id === 'ttc')
+  if (
+    !chat ||
+    !visibility ||
+    !project?.metadata.readWriteAccess ||
+    !sameProject(
+      { root: project.contents.path, id: project.storage?.projectId },
+      issue.project
+    )
+  )
+    return null
+
+  if (visibility.isOpen(chat.id))
+    return (
+      <p className="m-0 text-sm">
+        <strong>Ask Zookeeper:</strong> “How can I split {issue.entry} into one
+        KCL file per part?”
+      </p>
+    )
   return (
-    <>
+    <ActionButton
+      Element="button"
+      type="button"
+      variant="secondary"
+      size="sm"
+      className="self-start"
+      onClick={() => {
+        if (
+          opening &&
+          !opening.signal.aborted &&
+          sessions?.currentSession.peek() === opening
+        )
+          visibility.setOpen(chat, true)
+      }}
+    >
+      <CustomIcon name="sparkles" className="size-4 text-chat" aria-hidden />
+      Open Zookeeper for help
+    </ActionButton>
+  )
+}
+
+export function ModelError({
+  issue,
+  id,
+  className,
+}: {
+  issue: string | Error
+  id?: string
+  className?: string
+}) {
+  if (issue instanceof MultipleSolidsError)
+    return (
+      <div className={styles.solidWarning} ref={revealError}>
+        <div role="alert" id={id} className={styles.solidDescription}>
+          <strong className="flex items-center gap-1.5 text-amber-800 dark:text-warn-20">
+            <CustomIcon
+              name="triangleExclamation"
+              className="size-5 shrink-0"
+              aria-hidden
+            />
+            One solid body per part
+          </strong>
+          <p className="m-0">{issue.message} Hidden solids count.</p>
+          <p className="m-0">
+            Save each part in its own KCL file, or combine the bodies if they
+            form one part.
+          </p>
+        </div>
+        <SolidHelp issue={issue} />
+      </div>
+    )
+  const message = isErr(issue) ? issue.message : issue
+  return (
+    <div role="alert" id={id} className={className} ref={revealError}>
       {message}
       {message === foreignImportMessage && (
         <>
@@ -63,7 +158,7 @@ export function ModelError({ message }: { message: string }) {
           Upload it to the <UploadPortal />.
         </>
       )}
-    </>
+    </div>
   )
 }
 

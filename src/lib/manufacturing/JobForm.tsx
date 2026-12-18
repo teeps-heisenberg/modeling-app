@@ -253,10 +253,6 @@ function reviewOrder(
   return { lines, jobId, delivery, expedited: form.has('expedited') }
 }
 
-function revealError(element: HTMLDivElement | null) {
-  element?.scrollIntoView({ block: 'nearest' })
-}
-
 type CloudReview = {
   draft: FactoryDraft
   order: Order
@@ -286,7 +282,7 @@ export function JobForm({
   useSignals()
   const [cloudReview, setCloudReview] = useState<CloudReview>()
   const [catalog, setCatalog] = useState<Catalog>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<string | Error>('')
   const [attempt, reload] = useState(0)
   const copyHandoff = useRef<{
     opening: OpenProjectSession
@@ -423,7 +419,7 @@ export function JobForm({
       )
       if (account.lifetime.aborted || account.draft.peek() !== draft) return
       if (isErr(helpers)) {
-        setError(helpers.message)
+        setError(helpers)
         return
       }
       review({ ...result, helpers })
@@ -512,7 +508,7 @@ export function JobForm({
       )
       if (!current()) return
       if (isErr(helpers)) {
-        setError(helpers.message)
+        setError(helpers)
         return
       }
       snapshot = { ...saved, helpers }
@@ -1024,7 +1020,7 @@ export function JobForm({
           fileCount={quote.fileCount}
           libraries={quote.choice.libraries}
           pending={pending}
-          error={error}
+          error={isErr(error) ? error.message : error}
           onCancel={() => {
             if (account.pending.peek()) return
             setError('')
@@ -1033,11 +1029,7 @@ export function JobForm({
           onConfirm={(libraryId) => void submitCloudQuote(libraryId)}
         />
       ) : (
-        error && (
-          <div role="alert" ref={revealError}>
-            <ModelError message={error} />
-          </div>
-        )
+        error && <ModelError issue={error} />
       )}
     </div>
   )

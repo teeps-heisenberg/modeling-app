@@ -16,6 +16,7 @@ import { kclExecutionSettingsService } from '@src/lib/kcl/scene/executionSetting
 import type { KclSourceSnapshot } from '@src/lib/kcl/execution/sources'
 import {
   capturePart,
+  MultipleSolidsError,
   partExtension,
   readImports,
   selectionError,
@@ -309,11 +310,7 @@ export async function checkBodies(
         return new Error(
           part.entry + ' has no 3D body. Choose a model with one solid body.'
         )
-      if (body === 'multiple')
-        return new Error(
-          part.entry +
-            ' contains multiple solid bodies. Parts you hide still count. Save each part in a separate file or combine the bodies into one solid.'
-        )
+      if (body === 'multiple') return new MultipleSolidsError(part)
       if (body === 'surface')
         return new Error(
           part.entry +

@@ -139,8 +139,18 @@
 .check input {
   @apply m-0 size-4 shrink-0 cursor-pointer accent-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary;
 }
-.main [role="alert"] {
+.main [role="alert"]:not(.solidDescription) {
   @apply rounded-lg bg-2 p-3;
+}
+.solidWarning {
+  @apply flex min-w-0 flex-col gap-2.5 rounded-lg border border-warn-60 bg-warn-30/10 p-3 text-sm text-default;
+  scroll-margin-block-end: 4rem;
+}
+.solidDescription {
+  @apply grid min-w-0 gap-1.5;
+}
+.main select[aria-invalid="true"] {
+  @apply ring-1 ring-inset ring-warn-60;
 }
 .actions {
   @apply flex flex-wrap items-center justify-end gap-2;

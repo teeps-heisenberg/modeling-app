@@ -548,7 +548,8 @@ export function PartsStep({
                   <select
                     ref={modelSelect}
                     value={modelValue}
-                    aria-describedby={id + '-guide'}
+                    aria-describedby={id + (readingError ? '-error' : '-guide')}
+                    aria-invalid={!!readingError}
                     disabled={pending || busy || !canPick}
                     aria-busy={busy}
                     onChange={(event) => choose(event.currentTarget.value)}
@@ -561,7 +562,11 @@ export function PartsStep({
                   </select>
                 </span>
               </label>
-              <p id={id + '-guide'} className={styles.note}>
+              <p
+                id={id + '-guide'}
+                className={styles.note}
+                hidden={!!readingError}
+              >
                 {!project
                   ? 'Open a project from Libraries to choose a KCL model.'
                   : !entries.length
@@ -586,9 +591,11 @@ export function PartsStep({
                 </p>
               )}
               {readingError && (
-                <p role="alert" className={styles.message}>
-                  <ModelError message={readingError} />
-                </p>
+                <ModelError
+                  issue={readingError}
+                  id={id + '-error'}
+                  className={styles.message}
+                />
               )}
               {isStep ? (
                 <StepUploadHelp />

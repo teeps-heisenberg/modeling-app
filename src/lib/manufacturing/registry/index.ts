@@ -39,6 +39,7 @@ import {
 import {
   factoryService,
   type FactoryState,
+  isManufactureProject,
 } from '@src/lib/manufacturing/registry/contract'
 
 const account = factory({
@@ -287,13 +288,6 @@ const workspaces = [
 ]
 
 const otherFile = manufactureWorkspace('manufacture-file', 'file')
-function isManufactureProject(id: string | null) {
-  return (
-    id === 'manufacture-project' ||
-    id === 'manufacture-kcl' ||
-    id === 'manufacture-file'
-  )
-}
 
 // A project link can resolve to its default file or to the project itself.
 // Keep the browser in Manufacture when the Files Area changes the binding.

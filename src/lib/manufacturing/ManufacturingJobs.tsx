@@ -31,7 +31,10 @@ import {
 } from '@src/lib/manufacturing/account'
 import { submittedModels } from '@src/lib/manufacturing/api'
 import { Portal } from '@src/lib/manufacturing/Portal'
-import { factoryService } from '@src/lib/manufacturing/registry/contract'
+import {
+  factoryService,
+  isManufactureProject,
+} from '@src/lib/manufacturing/registry/contract'
 import { Manufacturing } from '@src/lib/designAreas/DesignAreas'
 import { routerService } from '@src/registry/contracts/router'
 import styles from './Factory.module.css'
@@ -503,7 +506,9 @@ export default function ManufacturingJobs() {
   const params = new URLSearchParams(
     registry.optional(routerService)?.location.value.search
   )
-  const inWorkspace = params.get('workspace') === 'manufacture'
+  const workspace = params.get('workspace')
+  const inWorkspace =
+    workspace === 'manufacture' || isManufactureProject(workspace)
   const job = inWorkspace && params.get('job')
   const initial = job && validate(job) ? job : undefined
   return 'account' in state ? (

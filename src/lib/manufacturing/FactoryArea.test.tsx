@@ -2465,10 +2465,23 @@ it.each([
     })
     vi.stubGlobal('fetch', request)
     await account.refresh()
-    const history = render(<MemoryRouter>{manufacturingList()}</MemoryRouter>)
+    const router = registry.required(routerService)
+    const navigate = vi.fn()
+    router.setNavigate(navigate)
+    router.setLocation({
+      ...router.location.peek(),
+      pathname: '/project/' + cloudProjectId,
+      search: '?workspace=manufacture-kcl&file=pin.kcl',
+    })
+    const history = render(
+      <MemoryRouter>
+        <ManufacturingJobs />
+      </MemoryRouter>
+    )
     fireEvent.click(screen.getByRole('button', { name: /Job c2965d7f/ }))
     clickButton('View Job Details')
     await screen.findByText('model-2')
+    expect(navigate).not.toHaveBeenCalled()
     const revise = screen.queryByRole('button', { name: 'Revise job' })
     if (entry === 'plate.step') {
       expect(revise).toBeNull()

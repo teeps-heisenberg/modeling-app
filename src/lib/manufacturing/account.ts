@@ -20,6 +20,7 @@ export interface FactoryDraft {
   copyUncertain?: boolean
   picking?: number
   jobId?: string
+  jobVersionId?: string
   projectRoot?: string
   order?: Order
   receipt?: Extract<Outcome, { kind: 'submitted' }>
@@ -117,6 +118,15 @@ export function createFactoryAccount(
       if (!signal.aborted) loading.value = false
     }
   }
+  function detail(jobId: string, signal: AbortSignal) {
+    const params = {
+      client: clientFor(AbortSignal.any([lifetime.signal, signal])),
+      job_id: jobId,
+    }
+    return org
+      ? factory.get_org_factory_job(params)
+      : factory.get_user_factory_job(params)
+  }
   return {
     owner,
     org,
@@ -135,15 +145,7 @@ export function createFactoryAccount(
         )
     },
     nextPage,
-    detail(jobId: string, signal: AbortSignal) {
-      const params = {
-        client: clientFor(AbortSignal.any([lifetime.signal, signal])),
-        job_id: jobId,
-      }
-      return org
-        ? factory.get_org_factory_job(params)
-        : factory.get_user_factory_job(params)
-    },
+    detail,
     loading,
     failed,
     pending,
@@ -172,6 +174,34 @@ export function createFactoryAccount(
         }
       pending.value = true
       try {
+        if (order.jobId) {
+          // A revision replaces the entire parts list. Check the draft's base
+          // again just before posting so an older draft can't restore stale parts.
+          const base = draft.peek()
+          const latest = await detail(order.jobId, signal).catch(
+            () => undefined
+          )
+          if (!latest?.current_version?.id || signal.aborted)
+            return {
+              kind: 'rejected',
+              message:
+                'Could not verify the latest job revision. Nothing was submitted. Try again.',
+            }
+          if (
+            draft.peek() !== base ||
+            base.order !== order ||
+            base.jobId !== order.jobId ||
+            latest.job.id !== order.jobId ||
+            latest.project_id !== order.lines[0]?.part.project?.id ||
+            latest.job.current_version_id !== base.jobVersionId ||
+            latest.current_version.id !== base.jobVersionId
+          )
+            return {
+              kind: 'rejected',
+              message:
+                'This job has changed. Cancel this revision and reopen the job in Recent Jobs to start from its latest version.',
+            }
+        }
         const outcome = await submitJob(clientFor(signal), org, order, signal)
         if (signal.aborted) return { kind: 'uncertain' }
         if (outcome.kind === 'submitted') {

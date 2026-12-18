@@ -1390,9 +1390,14 @@ const job = {
   status: 'in_production',
 }
 
-it.each(['plate.kcl', 'plate.step'])(
-  'only revises saved project KCL from Recent Jobs: %s',
-  async (entry) => {
+it.each([
+  { entry: 'plate.kcl', base: 'current' },
+  { entry: 'plate.kcl', base: 'superseded' },
+  { entry: 'plate.kcl', base: 'unavailable' },
+  { entry: 'plate.step', base: 'current' },
+])(
+  'revises only the latest saved KCL job from Recent Jobs: $entry, $base',
+  async ({ entry, base }) => {
     const projects = createProjectSessionService({
       readFile: vi.fn(),
       writeFile: vi.fn(),
@@ -1406,6 +1411,7 @@ it.each(['plate.kcl', 'plate.step'])(
       current_version_id: 'job-save',
       part_count: 2,
     }
+    let checking = false
     const request = vi.fn<typeof fetch>(async (input, init) => {
       const path = new URL(String(input)).pathname
       if (path === '/user/projects/' + cloudProjectId)
@@ -1426,19 +1432,28 @@ it.each(['plate.kcl', 'plate.step'])(
         return Response.json({ id: jobId, status: 'quoting' })
       if (path.endsWith('/factory/jobs'))
         return Response.json({ items: [summary] })
+      if (
+        path.endsWith('/factory/jobs/' + jobId) &&
+        checking &&
+        base === 'unavailable'
+      )
+        return new Response(null, { status: 503 })
       if (path.endsWith('/factory/jobs/' + jobId))
         return Response.json({
           job: summary,
           project_id: cloudProjectId,
           current_version: {
-            id: 'job-save',
+            id: summary.current_version_id,
             created_at: summary.updated_at,
             submitted_inputs: {
               parts: [
                 {
                   ...model,
                   path: entry,
-                  project_version_id: 'model-2',
+                  project_version_id:
+                    summary.current_version_id === 'job-save'
+                      ? 'model-2'
+                      : 'coworker-model',
                   supporting_files: [
                     { path: 'drawing.pdf', project_version_id: 'drawing-1' },
                   ],
@@ -1497,9 +1512,23 @@ it.each(['plate.kcl', 'plate.step'])(
     })
     expect(screen.queryByLabelText('Recipient')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Review job' }))
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Submit revision' })
-    )
+    const submit = await screen.findByRole('button', {
+      name: 'Submit revision',
+    })
+    checking = true
+    if (base === 'superseded') summary.current_version_id = 'coworker-revision'
+    fireEvent.click(submit)
+    if (base !== 'current') {
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(
+        base === 'superseded' ? /job has changed/i : /could not verify/i
+      )
+      expect(
+        request.mock.calls.some(([, init]) => init?.method === 'POST')
+      ).toBe(false)
+      expect(account.uncertain.peek()).toBe(false)
+      return
+    }
     expect(await screen.findByText('Job revised')).toBeVisible()
     const posts = request.mock.calls.filter(
       ([, init]) => init?.method === 'POST'

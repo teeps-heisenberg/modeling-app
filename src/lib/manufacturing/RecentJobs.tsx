@@ -237,7 +237,8 @@ function JobDetail({
     selected.every(
       (item) => partExtension.test(item.path) && !!item.project_version_id
     ) &&
-    !!detail &&
+    !!version?.id &&
+    detail?.job.current_version_id === version.id &&
     ['new', 'quoting', 'waiting_on_customer'].includes(detail.job.status)
   const draft = account.draft.value
   function revise() {
@@ -270,7 +271,7 @@ function JobDetail({
         })),
       }
     })
-    account.draft.value = { parts, fields, jobId: id }
+    account.draft.value = { parts, fields, jobId: id, jobVersionId: version.id }
     back()
   }
   return (

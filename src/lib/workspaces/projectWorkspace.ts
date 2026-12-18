@@ -276,7 +276,7 @@ export function createProjectWorkspace(
           location.state?.revealArea?.href ===
             location.pathname + location.search &&
           location.state.workspaceTabId === tabId
-            ? { key: location.key, areaId: location.state.revealArea.areaId }
+            ? location.state.revealArea
             : undefined,
         shared,
         options: [...options, ...globalWorkspaceOptions(globals)],
@@ -304,7 +304,8 @@ export function createProjectWorkspace(
             state: {
               ...workspaceTabHistory(tabId ?? ''),
               newHomeProject: location.state?.newHomeProject,
-              ...(areaId && { revealArea: { href: destination, areaId } }),
+              ...(areaId &&
+                tabs && { revealArea: tabs.requestArea(destination, areaId) }),
             },
           })
         },

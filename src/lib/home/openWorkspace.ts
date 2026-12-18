@@ -52,7 +52,7 @@ export function useOpenWorkspace(section: Section) {
       workspace,
       job ? 'factory.jobs' : area,
       params,
-      job ? tabs?.activeId.peek() : undefined
+      job ? { preferActive: true, revealOnce: true } : undefined
     ).catch(reportRejection)
   }
 }

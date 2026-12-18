@@ -96,23 +96,15 @@ export function ProjectLayout({
     [arrangement, visibility]
   )
   const request = selected?.revealArea
-  const revealed = useRef<string>(undefined)
+  const tabs = selected?.tabs
   useLayoutEffect(() => {
-    if (
-      !arrangement ||
-      !visibility ||
-      !request ||
-      revealed.current === request.key
-    )
-      return
+    if (!arrangement || !visibility || !request) return
     const area = contributions.current.find(
       (item) => item.scope === 'project' && item.id === request.areaId
     )
-    if (area) {
-      revealed.current = request.key
+    if (area && tabs?.consumeAreaRequest(request.requestId))
       visibility.setOpen(area, true)
-    }
-  }, [arrangement, request, visibility])
+  }, [arrangement, request, tabs, visibility])
   const shared = selected?.shared
   const layout = arrangement?.get()
   const startingLayout =

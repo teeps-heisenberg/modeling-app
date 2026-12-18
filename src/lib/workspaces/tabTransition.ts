@@ -88,16 +88,21 @@ export function openHomeTab(
   workspace: string,
   areaId?: string,
   params?: Record<string, string>,
-  preferredTabId?: string
+  options?: { preferActive?: boolean; revealOnce?: boolean }
 ) {
   const search = new URLSearchParams({ workspace, ...params })
   const href = `${PATHS.HOME}?${search}`
+  const preferredTabId = options?.preferActive
+    ? tabs?.activeId.peek()
+    : undefined
   const matches = areaId
     ? tabs?.items.peek().filter((tab) => {
         if (tab.scope !== 'global') return false
         const [path, query] = tab.href.split('?')
         return (
-          path === PATHS.HOME &&
+          (path === PATHS.HOME ||
+            (tab.id === preferredTabId &&
+              path.startsWith(PATHS.LIBRARY + '/'))) &&
           new URLSearchParams(query).get('workspace') === workspace
         )
       })
@@ -107,9 +112,14 @@ export function openHomeTab(
   const state = workspaceTabHistory(
     existing?.id ?? 'home:' + crypto.randomUUID()
   )
-  return transitionTab(tabs, existing ?? 'new', () =>
-    navigate(href, {
-      state: areaId ? { ...state, revealArea: { href, areaId } } : state,
+  return transitionTab(tabs, existing ?? 'new', () => {
+    const revealArea = !areaId
+      ? undefined
+      : options?.revealOnce && tabs
+        ? tabs.requestArea(href, areaId)
+        : { href, areaId }
+    return navigate(href, {
+      state: revealArea ? { ...state, revealArea } : state,
     })
-  )
+  })
 }

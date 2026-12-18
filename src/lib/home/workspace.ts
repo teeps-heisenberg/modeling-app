@@ -9,7 +9,6 @@ import {
   computed,
   effect,
   signal,
-  untracked,
   type ReadonlySignal,
 } from '@preact/signals-core'
 import { PATHS } from '@src/lib/routePaths'
@@ -85,7 +84,6 @@ export function createHomeWorkspace({
         }
       })
     )
-    let revealedKey: string | undefined
     const stop = effect(() => {
       const store = tabs.value
       const { location, workspace, empty } = route.value
@@ -105,10 +103,9 @@ export function createHomeWorkspace({
         !id ||
         store.activeId.peek() !== id ||
         request?.href !== pathname + search ||
-        key === revealedKey
+        (request.requestId && !store.consumeAreaRequest(request.requestId))
       )
         return
-      revealedKey = key
       const area = areas
         .peek()
         .find((item) => item.scope === 'global' && item.id === request.areaId)
@@ -119,8 +116,7 @@ export function createHomeWorkspace({
       const current = store.arrangement(id, workspace.id, () =>
         createArrangement(workspace, undefined, undefined, () => areas.value)
       )
-      // Reveal once on navigation. A later collapse must not replay the request.
-      const root = untracked(() => current.get())
+      const root = current.get()
       const next = openLayout(root, area)
       if (next instanceof Error) {
         toast.error(next.message)

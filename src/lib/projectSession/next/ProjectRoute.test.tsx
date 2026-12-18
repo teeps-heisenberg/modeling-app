@@ -1843,20 +1843,21 @@ describe('project screen', () => {
     expect(screen.queryByRole('button', { name: shortcut })).toBeNull()
     const visibleForm = () =>
       screen.findByRole('button', { name: 'Collapse New Manufacturing Job' })
+    const collapsedForm = () =>
+      screen.findByRole('button', { name: 'Expand New Manufacturing Job' })
     fireEvent.click(await visibleForm())
-    expect(
-      await screen.findByRole('button', {
-        name: 'Expand New Manufacturing Job',
-      })
-    ).toBeVisible()
+    expect(await collapsedForm()).toBeVisible()
     await act(() => router.navigate(-1))
     await header.findByRole('button', { name: shortcut })
     await act(() => router.navigate(1))
-    expect(
-      await screen.findByRole('button', {
-        name: 'Expand New Manufacturing Job',
-      })
-    ).toBeVisible()
+    expect(await collapsedForm()).toBeVisible()
+    // Each explicit launch is consumed once, even if Back finds an earlier one.
+    const firstLaunch = router.state.location.key
+    await start()
+    fireEvent.click(await visibleForm())
+    await act(() => router.navigate(-1))
+    expect(router.state.location.key).toBe(firstLaunch)
+    expect(await collapsedForm()).toBeVisible()
     await act(() =>
       router.navigate('/local/%2Fprojects%2FBracket?workspace=project', {
         state: { workspaceTabId: tab },

@@ -355,6 +355,7 @@ it('shows local KCL helpers and byte sizes only in Review', async () => {
     { path: 'parameters.kcl', size: 42 },
   ]
   account.draft.value = {
+    fields: partSpecFields(entry),
     parts: [
       {
         entry,
@@ -370,18 +371,13 @@ it('shows local KCL helpers and byte sizes only in Review', async () => {
   checkBodies.mockResolvedValueOnce(new Map([[entry, helpers]]))
   const submit = vi.spyOn(account, 'submit')
   render(<GlobalFactoryArea />)
-  const review = await screen.findByRole('button', { name: 'Review job' })
-  expect(screen.getByRole('heading', { name: 'Selected part' })).toBeVisible()
-  expect(screen.getByText('Read-only')).toBeVisible()
-  expect(screen.getByRole('heading', { name: 'Specifications' })).toBeVisible()
-  expect(
-    screen.getByRole('button', { name: 'Change part in step 1' })
-  ).toBeVisible()
+  await screen.findByRole('button', { name: 'Edit ' + entry })
   expect(screen.queryByRole('heading', { name: 'Included files' })).toBeNull()
   expect(screen.queryByText(helpers[0].path)).toBeNull()
-  expect(screen.getAllByLabelText('Quantity')).toHaveLength(1)
-  fillFactoryDetails()
-  fireEvent.click(review)
+  expect(screen.queryByLabelText('Recipient')).toBeNull()
+  await advanceToShipping()
+  fillFactoryShipping()
+  clickButton('Next: Review')
   await screen.findByRole('button', { name: 'Confirm and submit' })
   expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
     /3\s*Review/
@@ -400,11 +396,32 @@ it('shows local KCL helpers and byte sizes only in Review', async () => {
   expect(submit).not.toHaveBeenCalled()
 })
 
-function fillFactoryDetails() {
+function clickButton(name: string) {
+  fireEvent.click(screen.getByRole('button', { name }))
+}
+
+function fillField(name: string, value: string) {
+  fireEvent.change(screen.getByLabelText(name), { target: { value } })
+}
+
+function chooseSupportingPdf(path: string) {
+  const summary = screen.getByText(/Supporting PDFs \(optional\)/i)
+  if (!summary.closest('details')?.open) fireEvent.click(summary)
+  return screen.getByRole<HTMLInputElement>('checkbox', { name: path })
+}
+
+function partSpecFields(...entries: string[]) {
+  return Object.fromEntries(
+    entries.flatMap((entry) => [
+      [entry + ':material', 'Aluminum'],
+      [entry + ':finish', 'Anodized'],
+      [entry + ':quantity', '3'],
+    ])
+  )
+}
+
+function fillFactoryShipping() {
   for (const [name, value] of Object.entries({
-    Material: 'Aluminum',
-    Finish: 'Anodized',
-    Quantity: '3',
     Recipient: 'Person',
     Phone: '2025550100',
     'Street address': '100 Sample Street',
@@ -412,9 +429,13 @@ function fillFactoryDetails() {
     State: 'CA',
     ZIP: '90001',
   })) {
-    for (const field of screen.getAllByLabelText(name))
-      fireEvent.change(field, { target: { value } })
+    fillField(name, value)
   }
+}
+
+async function advanceToShipping() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Next: Shipping' }))
+  return screen.findByLabelText('Recipient')
 }
 
 async function projectQuote(projects?: ProjectSessionService) {
@@ -426,11 +447,9 @@ async function projectQuote(projects?: ProjectSessionService) {
     provide(factoryService, signal({ account, generation: 1 })),
     provide(routerService, createRouterRegistryService()),
   ])
-  vi.spyOn(account, 'catalog').mockResolvedValue({
-    materials: ['Aluminum'],
-    finishes: ['Anodized'],
-    addresses: [],
-  })
+  const options = { materials: ['Aluminum'], finishes: ['Anodized'] }
+  vi.spyOn(account, 'options').mockResolvedValue(options)
+  vi.spyOn(account, 'catalog').mockResolvedValue({ ...options, addresses: [] })
   return account
 }
 
@@ -448,20 +467,26 @@ function cloudPart(entry: string): Part {
   }
 }
 
-function openAssembly(projects: ProjectSessionService) {
-  const root = '/Assembly'
+function openAssembly(
+  projects: ProjectSessionService,
+  {
+    root = '/Assembly',
+    id = cloudProjectId,
+    files = ['pin.kcl', 'pin.step'],
+  } = {}
+) {
   const opening = projects.openProject({
     contents: {
       name: 'Assembly',
       path: root,
-      children: ['pin.kcl', 'pin.step'].map((name) => ({
+      children: files.map((name) => ({
         name,
         path: root + '/' + name,
         children: null,
       })),
     },
     metadata: { title: 'Assembly', readWriteAccess: true },
-    storage: { type: 'cloud', projectId: cloudProjectId },
+    storage: { type: 'cloud', projectId: id },
   })
   const service = registry.required(editorsService)
   return (name: string) => {
@@ -475,57 +500,148 @@ function openAssembly(projects: ProjectSessionService) {
   }
 }
 
-it('keeps job details when replacing a saved KCL part in step 1', async () => {
+it('starts with a blank Parts chooser and only commits explicitly added models', async () => {
   const projects = createProjectSessionService({
     readFile: vi.fn(),
     writeFile: vi.fn(),
   })
   const account = await projectQuote(projects)
-  account.draft.value = { parts: [cloudPart('bracket.kcl')] }
-  const area = openAssembly(projects)
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () =>
-      Response.json({
-        id: cloudProjectId,
-        title: 'Assembly',
-        revision: 'save',
-        access: { scope: 'personal', can_edit: true },
-        files: [
-          {
-            relative_path: 'pin.kcl',
-            file_role: 'project_file',
-            byte_size: 27,
-          },
-        ],
-      })
-    )
+  const files = [
+    'pin.kcl',
+    'bracket.kcl',
+    'spacer.kcl',
+    'dimension.pdf',
+    'pin.step',
+  ]
+  const area = openAssembly(projects, { files })
+  const request = vi.fn<typeof fetch>(async () =>
+    Response.json({
+      id: cloudProjectId,
+      title: 'Assembly',
+      revision: 'save',
+      access: { scope: 'personal', can_edit: true },
+      files: files.map((relative_path) => ({
+        relative_path,
+        file_role: 'project_file',
+        byte_size: 27,
+      })),
+    })
   )
+  vi.stubGlobal('fetch', request)
   render(area('pin.kcl'))
-  await screen.findByLabelText('Quantity')
-  fillFactoryDetails()
-  fireEvent.change(screen.getByLabelText('Notes (optional)'), {
-    target: { value: 'Deburr edges' },
-  })
-  fireEvent.click(screen.getByLabelText('Request expedited shipping'))
-  fireEvent.click(screen.getByRole('button', { name: 'Change part in step 1' }))
-  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
-    /1\s*Part/
+  const picker = () => screen.getByRole('combobox', { name: 'Project Files' })
+  const choose = (entry: string) =>
+    fireEvent.change(picker(), { target: { value: entry } })
+  const next = () => screen.getByRole('button', { name: 'Next: Shipping' })
+  expect(
+    await screen.findByRole('combobox', { name: 'Project Files' })
+  ).toHaveValue('')
+  expect(screen.queryByRole('option', { name: 'pin.step' })).toBeNull()
+  expect(screen.queryByLabelText('Material')).toBeNull()
+  expect(screen.queryByLabelText('Recipient')).toBeNull()
+  expect(next()).toBeDisabled()
+  expect(request).not.toHaveBeenCalled()
+  expect(account.draft.peek().parts).toBeUndefined()
+
+  choose('pin.kcl')
+  await screen.findByLabelText('Material')
+  expect(screen.queryByRole('button', { name: 'Edit pin.kcl' })).toBeNull()
+  expect(account.draft.peek().parts).toBeUndefined()
+  expect(next()).toBeDisabled()
+  fillField('Material', 'Aluminum')
+  fillField('Finish', 'Anodized')
+  fillField('Quantity', '3')
+  fillField('Notes (optional)', 'Deburr edges')
+  fireEvent.click(chooseSupportingPdf('dimension.pdf'))
+  clickButton('Add part')
+  const first = await screen.findByRole('button', { name: 'Edit pin.kcl' })
+  expect(first).toBeVisible()
+  expect(first.closest('li')).toHaveTextContent('Deburr edges')
+  expect(first.closest('li')).toHaveTextContent('dimension.pdf')
+  expect(picker()).toHaveValue('')
+  expect(screen.queryByLabelText('Material')).toBeNull()
+
+  choose('bracket.kcl')
+  await screen.findByLabelText('Material')
+  clickButton('Next: Shipping')
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    /add this part or clear/i
   )
-  fireEvent.click(screen.getByRole('button', { name: 'Use this model' }))
-  expect(await screen.findByText('27 bytes')).toBeVisible()
-  expect(screen.getByText('pin.kcl')).toBeVisible()
-  expect(screen.queryByText('bracket.kcl')).toBeNull()
+  expect(screen.queryByLabelText('Recipient')).toBeNull()
+  fillField('Material', 'Aluminum')
+  fillField('Finish', 'Anodized')
+  clickButton('Add part')
+  await screen.findByRole('button', { name: 'Edit bracket.kcl' })
+
+  clickButton('Edit pin.kcl')
   expect(await screen.findByLabelText('Quantity')).toHaveValue(3)
-  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
   expect(screen.getByLabelText('Notes (optional)')).toHaveValue('Deburr edges')
+  fillField('Quantity', '7')
+  clickButton('Next: Shipping')
+  expect(await screen.findByRole('alert')).toHaveTextContent(/save or cancel/i)
+  clickButton('Edit bracket.kcl')
+  expect(screen.getByLabelText('Quantity')).toHaveValue(7)
+  clickButton('Save part')
+  clickButton('Edit bracket.kcl')
+  expect(screen.getByLabelText('Quantity')).toHaveValue(1)
+  clickButton('Edit pin.kcl')
+  expect(screen.getByLabelText('Quantity')).toHaveValue(7)
+
+  await advanceToShipping()
+  expect(screen.getAllByLabelText('Recipient')).toHaveLength(1)
+  expect(screen.queryByLabelText('Quantity')).toBeNull()
+  fillFactoryShipping()
+  fireEvent.click(screen.getByLabelText('Request expedited shipping'))
+  clickButton('Back')
+  expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
+    /1\s*Parts/
+  )
+  clickButton('Remove bracket.kcl')
+  expect(screen.queryByRole('button', { name: 'Edit bracket.kcl' })).toBeNull()
+  choose('spacer.kcl')
+  await screen.findByLabelText('Material')
+  clickButton('Next: Shipping')
+  clickButton('Clear selection')
+  expect(picker()).toHaveValue('')
+  expect(screen.queryByRole('button', { name: 'Edit spacer.kcl' })).toBeNull()
+  expect(await advanceToShipping()).toHaveValue('Person')
   expect(screen.getByLabelText('Request expedited shipping')).toBeChecked()
+  expect(request.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(
+    false
+  )
+})
+
+it('keeps the committed parts when browsing a different project', async () => {
+  const projects = createProjectSessionService({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+  })
+  const account = await projectQuote(projects)
+  account.draft.value = {
+    parts: [cloudPart('pin.kcl')],
+    fields: partSpecFields('pin.kcl'),
+  }
+  const other = openAssembly(projects, {
+    root: '/Other',
+    id: '2b26ef44-a293-4de9-97eb-f464fac01100',
+    files: ['mount.kcl'],
+  })
+  render(other('mount.kcl'))
+  expect(
+    await screen.findByText(/parts from other projects aren.t supported/i)
+  ).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'mount.kcl' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Edit pin.kcl' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
+  expect(account.draft.peek().parts?.map((part) => part.entry)).toEqual([
+    'pin.kcl',
+  ])
 })
 
 it('sends file uploads to the portal and never starts an upload from a drop', async () => {
   const account = await projectQuote()
   const view = render(<GlobalFactoryArea />)
-  const portal = screen.getByRole('link', {
+  const portal = await screen.findByRole('link', {
     name: 'Zoo Manufacturing web portal',
   })
   expect(portal.getAttribute('href')).toMatch(/\/manufacturing\/portal$/)
@@ -537,7 +653,9 @@ it('sends file uploads to the portal and never starts an upload from a drop', as
     })
     expect(account.draft.peek().parts).toBeUndefined()
   }
-  expect(screen.queryByText('Review job')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Next: Shipping' })
+  ).toBeDisabled()
 })
 
 it.each(['raw KCL', 'project STEP', 'reviewed upload'])(
@@ -574,7 +692,7 @@ it.each(['raw KCL', 'project STEP', 'reviewed upload'])(
       within(alert).getByRole('link', { name: 'Zoo Manufacturing web portal' })
     ).toBeVisible()
     expect(
-      screen.queryByRole('button', { name: /submit|review job/i })
+      screen.queryByRole('button', { name: /submit|review job|next:/i })
     ).toBeNull()
     expect(account.catalog).not.toHaveBeenCalled()
     expect(submit).not.toHaveBeenCalled()
@@ -596,28 +714,27 @@ it('preserves edits and sends only saved cloud references and PDFs after confirm
       : Response.json({ id: 'job-5', status: 'new' }, { status: 201 })
   )
   vi.stubGlobal('fetch', request)
-  account.draft.value = { parts: [cloudPart('arm.kcl'), cloudPart('pin.kcl')] }
-  const click = (name: string) =>
-    fireEvent.click(screen.getByRole('button', { name }))
+  const arm = cloudPart('arm.kcl')
+  arm.drawings = [{ path: 'detail:rev2.pdf', version: 'save' }]
+  account.draft.value = {
+    parts: [arm, cloudPart('pin.kcl')],
+    fields: {
+      ...partSpecFields('arm.kcl', 'pin.kcl'),
+      'pin.kcl:quantity': '7',
+    },
+  }
   const back = render(<GlobalFactoryArea />)
-  await screen.findByText('Review job')
+  await screen.findByRole('button', { name: 'Edit pin.kcl' })
   expect(screen.queryByRole('heading', { name: 'Included files' })).toBeNull()
-  expect(screen.queryByLabelText('Supporting PDFs')).toBeNull()
-  fillFactoryDetails()
-  fireEvent.change(screen.getAllByLabelText('Quantity')[1], {
-    target: { value: '7' },
-  })
-  fireEvent.change(screen.getAllByLabelText('Supporting PDF')[0], {
-    target: { value: 'detail:rev2.pdf' },
-  })
+  await advanceToShipping()
+  fillFactoryShipping()
   back.unmount()
   render(<GlobalFactoryArea />)
-  expect((await screen.findAllByLabelText('Quantity'))[1]).toHaveValue(7)
-  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  expect(await screen.findByLabelText('Recipient')).toHaveValue('Person')
   const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
   onTestFinished(() => scroll.mockRestore())
   checkBodies.mockResolvedValueOnce(new Error(foreignImportMessage))
-  click('Review job')
+  clickButton('Next: Review')
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent(foreignImportMessage)
   expect(
@@ -630,7 +747,7 @@ it('preserves edits and sends only saved cloud references and PDFs after confirm
   checkBodies.mockResolvedValueOnce(
     new Map([['arm.kcl', [{ path: 'shape.kcl', size: 51 }]]])
   )
-  click('Review job')
+  clickButton('Next: Review')
   await screen.findByText('Confirm and submit')
   const dependencies = within(
     screen.getByRole('list', { name: 'Dependencies of arm.kcl' })
@@ -641,13 +758,15 @@ it('preserves edits and sends only saved cloud references and PDFs after confirm
     screen.queryByRole('list', { name: 'Dependencies of pin.kcl' })
   ).toBeNull()
   expect(request).not.toHaveBeenCalled()
-  click('Edit details')
+  clickButton('Edit parts')
   expect(screen.queryByText('shape.kcl')).toBeNull()
-  expect(screen.getAllByLabelText('Quantity')[0]).toHaveValue(3)
-  click('Review job')
+  expect(screen.getByRole('button', { name: 'Edit arm.kcl' })).toBeVisible()
+  await advanceToShipping()
+  expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
+  clickButton('Next: Review')
   await screen.findByText('Confirm and submit')
   expect(request).not.toHaveBeenCalled()
-  click('Confirm and submit')
+  clickButton('Confirm and submit')
   expect(await screen.findByText('Quote requested')).toBeVisible()
   expect(request).toHaveBeenCalledTimes(2)
   const payload = request.mock.calls[1][1]?.body
@@ -669,25 +788,26 @@ it('preserves edits and sends only saved cloud references and PDFs after confirm
   })
 })
 
-it('requires a new job to use a drawing from the selected saved version', async () => {
+it('lets a new job replace an outdated drawing with the current saved PDF', async () => {
   const account = await projectQuote()
   const part = cloudPart('arm.kcl')
   part.drawings = [{ path: 'detail:rev2.pdf', version: 'older', pending: true }]
-  account.draft.value = { parts: [part] }
+  account.draft.value = { parts: [part], fields: partSpecFields(part.entry) }
   render(<GlobalFactoryArea />)
-  await screen.findByText('Review job')
-  fillFactoryDetails()
-  const confirm = screen.getByRole('button', { name: 'Review job' })
-  expect(confirm).toBeDisabled()
+  const next = await screen.findByRole('button', { name: 'Next: Shipping' })
+  fireEvent.click(next)
+  expect(screen.queryByLabelText('Recipient')).toBeNull()
+  expect(account.draft.peek().parts?.[0].drawings).toEqual(part.drawings)
+  clickButton('Edit arm.kcl')
   expect(screen.queryByRole('button', { name: 'Keep' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
-  fireEvent.change(screen.getByLabelText('Replacement PDF'), {
-    target: { value: 'detail:rev2.pdf' },
-  })
-  expect(confirm).toBeEnabled()
+  const pdf = chooseSupportingPdf('detail:rev2.pdf')
+  expect(pdf).not.toBeChecked()
+  fireEvent.click(pdf)
+  clickButton('Save part')
   expect(account.draft.peek().parts?.[0].drawings).toEqual([
     { path: 'detail:rev2.pdf', version: 'save' },
   ])
+  expect(await advanceToShipping()).toBeVisible()
 })
 
 const cloudProjectId = '75869391-7e44-41a5-9064-16cfb0d6147a'
@@ -883,21 +1003,32 @@ async function prepareProjectSubmission({
       return part
     })
   )
-  account.draft.value = { parts, projectRoot: root }
+  account.draft.value = {
+    parts,
+    projectRoot: root,
+    fields: partSpecFields(...entries),
+  }
   render(
     <MemoryRouter>
       <GlobalFactoryArea />
     </MemoryRouter>
   )
-  const review = await screen.findByRole('button', { name: 'Review job' })
-  fillFactoryDetails()
-  expect(screen.queryByText(/to keep your project personal/i)).toBeNull()
+  await screen.findByRole('button', { name: 'Next: Shipping' })
   if (pendingDrawing) {
-    expect(review).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
-    expect(review).toBeEnabled()
+    clickButton('Next: Shipping')
+    expect(screen.queryByLabelText('Recipient')).toBeNull()
+    clickButton('Edit plate.kcl')
+    const pdf = chooseSupportingPdf(drawing)
+    if (!pdf.checked) fireEvent.click(pdf)
+    clickButton('Save part')
+    expect(account.draft.peek().parts?.[0].drawings).toEqual([
+      { path: drawing, version: revision },
+    ])
   }
-  fireEvent.click(review)
+  await advanceToShipping()
+  fillFactoryShipping()
+  expect(screen.queryByText(/to keep your project personal/i)).toBeNull()
+  clickButton('Next: Review')
   await screen.findByRole('button', { name: 'Confirm and submit' })
   expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
     /3\s*Review/
@@ -1172,9 +1303,9 @@ it('explains the ownership change and lets the user cancel before moving the pro
   expect(changeProjectLibrary).not.toHaveBeenCalled()
   expect(writes()).toHaveLength(0)
 
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }))
+  clickButton('Edit shipping')
   expect(screen.getByLabelText('Recipient')).toHaveValue('Person')
-  fireEvent.click(screen.getByRole('button', { name: 'Review job' }))
+  clickButton('Next: Review')
   await screen.findByRole('button', { name: 'Confirm and submit' })
   expect(writes()).toHaveLength(0)
 

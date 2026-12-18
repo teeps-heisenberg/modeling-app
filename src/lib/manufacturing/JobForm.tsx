@@ -1,3 +1,6 @@
+import type { Binding } from '@src/lib/manufacturing/PartPicker'
+import { PartsStep } from '@src/lib/manufacturing/PartsStep'
+import { Specifications } from '@src/lib/manufacturing/Specifications'
 import { ActionButton } from '@src/components/ActionButton'
 import { CustomIcon } from '@src/components/CustomIcon'
 import { editorsService } from '@src/lib/editors/registry/contract'
@@ -34,7 +37,7 @@ import {
   completeAddress,
   type Catalog,
   type Delivery,
-  type FactoryOptions,
+  lineForPart,
   type Order,
   type Outcome,
 } from '@src/lib/manufacturing/api'
@@ -206,59 +209,13 @@ function DeliveryFields({ catalog, input }: DetailProps) {
   )
 }
 
-export function Specifications({
-  catalog,
-  input,
-  optional = false,
-}: {
-  catalog: FactoryOptions
-  input: DetailProps['input']
-  optional?: boolean
-}) {
-  return (
-    <>
-      <label>
-        Material
-        <select required={!optional} {...input('material')}>
-          <option disabled={!optional} value="">
-            {optional ? 'Choose…' : 'Select material'}
-          </option>
-          {catalog.materials.map((name) => (
-            <option key={name}>{name}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Finish
-        <select required={!optional} {...input('finish')}>
-          <option disabled={!optional} value="">
-            {optional ? 'Choose…' : 'Select finish'}
-          </option>
-          {catalog.finishes.map((name) => (
-            <option key={name}>{name}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Quantity
-        <input
-          required
-          type="number"
-          min={1}
-          step={1}
-          {...input('quantity', '1')}
-        />
-      </label>
-    </>
-  )
-}
-
 function reviewOrder(
   parts: Part[],
   catalog: Catalog,
   form: FormData,
-  jobId?: string
+  draft: FactoryDraft
 ): Order | Error {
+  const { jobId } = draft
   const field = (key: string) => String(form.get(key) ?? '').trim()
   const revision = field('revision')
   const delivery = jobId
@@ -284,20 +241,12 @@ function reviewOrder(
     return new Error('Enter the delivery address, recipient and phone number.')
   const lines = []
   for (const part of parts) {
-    const spec = (key: string) => field(part.entry + ':' + key)
-    const quantity = Number(spec('quantity'))
-    if (!Number.isSafeInteger(quantity) || quantity < 1)
-      return new Error('Quantity must be a positive whole number.')
-    const material = spec('material')
-    const finish = spec('finish')
-    if (
-      !catalog.materials.includes(material) ||
-      !catalog.finishes.includes(finish)
-    )
-      return new Error(
-        'Select a material and finish from the Zoo Manufacturing catalog.'
-      )
-    lines.push({ part, material, finish, quantity, notes: spec('notes') })
+    const line = lineForPart(part, catalog, (key) => {
+      const name = part.entry + ':' + key
+      return jobId ? field(name) : (draft.fields?.[name] ?? '')
+    })
+    if (isErr(line)) return line
+    lines.push(line)
   }
   return { lines, jobId, delivery, expedited: form.has('expedited') }
 }
@@ -318,7 +267,7 @@ export function JobForm({
   parts,
   account,
   change,
-  opening: boundOpening,
+  binding,
   order,
   review,
   finish,
@@ -326,7 +275,7 @@ export function JobForm({
   parts: Part[]
   account: FactoryAccount
   change: (index: number) => void
-  opening?: OpenProjectSession
+  binding?: Binding
   order?: Order
   review: (order?: Order) => void
   finish: (result: Extract<Outcome, { kind: 'submitted' }>) => void
@@ -345,8 +294,21 @@ export function JobForm({
   const pending = account.pending.value
   const draft = account.draft.value
   const quote = cloudReview?.draft === draft ? cloudReview : undefined
-  const source = parts[0].project
+  const source = parts[0]?.project
   const needsLibrary = needsCloudLibrary(parts[0])
+  const addingParts = !draft.jobId && !draft.shipping && !order
+
+  function showStep(shipping: boolean) {
+    if (
+      account.lifetime.aborted ||
+      account.draft.peek() !== draft ||
+      account.pending.peek()
+    )
+      return
+    if (shipping && (!parts.length || draft.candidate)) return
+    setError('')
+    account.draft.value = { ...draft, order: undefined, shipping }
+  }
   const drawingPending = parts.some((part) =>
     part.drawings?.some((file) => file.pending)
   )
@@ -462,13 +424,14 @@ export function JobForm({
   async function prepareCloudTransfer() {
     if (
       !order ||
+      !source ||
       account.pending.peek() ||
       account.lifetime.aborted ||
       account.draft.peek() !== draft
     )
       return
     setError('')
-    const opening = boundOpening ?? sessions?.currentSession.peek()
+    const opening = binding?.opening ?? sessions?.currentSession.peek()
     const tab = activeTab()
     const sourceMatches = () =>
       opening &&
@@ -682,8 +645,17 @@ export function JobForm({
         ) : (
           <p role="status">Loading Zoo Manufacturing options…</p>
         ))}
-      {!order && (
+      {addingParts && catalog && (
+        <PartsStep
+          account={account}
+          binding={binding}
+          catalog={catalog}
+          onNext={() => showStep(true)}
+        />
+      )}
+      {!order && !addingParts && (
         <form
+          className={styles.detailsForm}
           onSubmit={(event) => {
             event.preventDefault()
             if (!catalog) return
@@ -691,7 +663,7 @@ export function JobForm({
               parts,
               catalog,
               new FormData(event.currentTarget),
-              draft.jobId
+              draft
             )
             if (isErr(result)) {
               setError(result.message)
@@ -702,76 +674,77 @@ export function JobForm({
           }}
         >
           <fieldset className={styles.formFields} disabled={pending}>
-            {parts.map((part, index) => {
-              const input = draftFields(account, part.entry + ':')
-              return (
-                <section className={styles.stack} key={part.entry}>
-                  <SelectedPart
-                    part={part}
-                    title={
-                      parts.length === 1
-                        ? 'Selected part'
-                        : 'Part ' + (index + 1)
-                    }
-                  />
-                  <div className={styles.partActions}>
-                    <ActionButton
-                      Element="button"
-                      type="button"
-                      variant="secondary"
-                      className={styles.changePart}
-                      onClick={() => change(index)}
-                    >
-                      <CustomIcon name="arrowLeft" aria-hidden />
-                      <span className="text-balance">
-                        Change part in step 1
-                      </span>
-                    </ActionButton>
-                    {parts.length > 1 && (
+            {draft.jobId &&
+              parts.map((part, index) => {
+                const input = draftFields(account, part.entry + ':')
+                return (
+                  <section className={styles.stack} key={part.entry}>
+                    <SelectedPart
+                      part={part}
+                      title={
+                        parts.length === 1
+                          ? 'Selected part'
+                          : 'Part ' + (index + 1)
+                      }
+                    />
+                    <div className={styles.partActions}>
                       <ActionButton
                         Element="button"
                         type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          updateParts(parts.filter((item) => item !== part))
-                        }
+                        variant="secondary"
+                        className={styles.changePart}
+                        onClick={() => change(index)}
                       >
-                        Remove part
+                        <CustomIcon name="arrowLeft" aria-hidden />
+                        <span className="text-balance">
+                          Change part in step 1
+                        </span>
                       </ActionButton>
+                      {parts.length > 1 && (
+                        <ActionButton
+                          Element="button"
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            updateParts(parts.filter((item) => item !== part))
+                          }
+                        >
+                          Remove part
+                        </ActionButton>
+                      )}
+                    </div>
+                    {catalog && (
+                      <>
+                        <h3 className={styles.caption}>Specifications</h3>
+                        <div className={styles.specifications}>
+                          <Specifications catalog={catalog} input={input} />
+                          <label>
+                            Notes (optional)
+                            <textarea
+                              {...input('notes')}
+                              rows={1}
+                              placeholder="Tolerances, special requests…"
+                            />
+                          </label>
+                        </div>
+                      </>
                     )}
-                  </div>
-                  {catalog && (
-                    <>
-                      <h3 className={styles.caption}>Specifications</h3>
-                      <div className={styles.specifications}>
-                        <Specifications catalog={catalog} input={input} />
-                        <label>
-                          Notes (optional)
-                          <textarea
-                            {...input('notes')}
-                            rows={1}
-                            placeholder="Tolerances, special requests…"
-                          />
-                        </label>
-                      </div>
-                    </>
-                  )}
-                  <Drawings
-                    part={part}
-                    revision={!!draft.jobId}
-                    update={(drawings) =>
-                      updateParts(
-                        parts.map((item) =>
-                          item === part ? { ...item, drawings } : item
+                    <Drawings
+                      part={part}
+                      revision={!!draft.jobId}
+                      update={(drawings) =>
+                        updateParts(
+                          parts.map((item) =>
+                            item === part ? { ...item, drawings } : item
+                          )
                         )
-                      )
-                    }
-                  />
-                </section>
-              )
-            })}
-            {parts.length < 100 && (
+                      }
+                    />
+                  </section>
+                )
+              })}
+            {draft.jobId && parts.length < 100 && (
               <ActionButton
                 Element="button"
                 type="button"
@@ -785,26 +758,57 @@ export function JobForm({
             {catalog && !draft.jobId && (
               <DeliveryFields catalog={catalog} input={draftFields(account)} />
             )}
-            <p className="m-0 text-xs text-2">
-              Each part must have one solid body. Hidden solids count.
-            </p>
-            {catalog && (
-              <div className={styles.actions}>
-                <ActionButton
-                  Element="button"
-                  type="submit"
-                  variant="primary"
-                  disabled={pending || drawingPending}
-                >
-                  {pending ? 'Preparing…' : 'Review job'}
-                </ActionButton>
-              </div>
+            {draft.jobId && (
+              <p className="m-0 text-xs text-2">
+                Each part must have one solid body. Hidden solids count.
+              </p>
             )}
           </fieldset>
+          {catalog && (
+            <div className={draft.jobId ? styles.actions : styles.stepActions}>
+              {!draft.jobId && (
+                <ActionButton
+                  Element="button"
+                  type="button"
+                  variant="secondary"
+                  disabled={pending}
+                  onClick={() => showStep(false)}
+                >
+                  Back
+                </ActionButton>
+              )}
+              <ActionButton
+                Element="button"
+                type="submit"
+                variant="primary"
+                aria-label={
+                  !draft.jobId && !pending ? 'Next: Review' : undefined
+                }
+                disabled={pending || drawingPending}
+              >
+                {pending ? 'Preparing…' : draft.jobId ? 'Review job' : 'Next'}
+              </ActionButton>
+            </div>
+          )}
         </form>
       )}
       {order && (
         <>
+          {!order.jobId && (
+            <div className={styles.partHeader}>
+              <h3 className={styles.caption}>Parts</h3>
+              <ActionButton
+                Element="button"
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={pending}
+                onClick={() => showStep(false)}
+              >
+                Edit parts
+              </ActionButton>
+            </div>
+          )}
           {order.lines.map(
             ({ part, material, finish, quantity, notes }, index) => (
               <section className={styles.stack} key={part.entry}>
@@ -853,6 +857,21 @@ export function JobForm({
               </section>
             )
           )}
+          {!order.jobId && (
+            <div className={styles.partHeader}>
+              <h3 className={styles.caption}>US delivery</h3>
+              <ActionButton
+                Element="button"
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={pending}
+                onClick={() => showStep(true)}
+              >
+                Edit shipping
+              </ActionButton>
+            </div>
+          )}
           <dl className={styles.review}>
             <dt>Account</dt>
             <dd>{account.owner}</dd>
@@ -878,18 +897,19 @@ export function JobForm({
                 ? 'Open the cloud project to finish submitting your job.'
                 : 'Zoo Manufacturing will use the listed saved files and delivery details to prepare a quote. You can review the quote before placing an order.'}
           </p>
-          <div className={styles.actions}>
+          <div className={order.jobId ? styles.actions : styles.stepActions}>
             <ActionButton
               Element="button"
               type="button"
               variant="secondary"
               disabled={pending}
               onClick={() => {
+                if (!order.jobId) return showStep(true)
                 setError('')
                 review()
               }}
             >
-              Edit details
+              {order.jobId ? 'Edit details' : 'Back'}
             </ActionButton>
             <ActionButton
               Element="button"

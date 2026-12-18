@@ -1,4 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from '@testing-library/react'
 import { signal } from '@preact/signals-core'
 import { factoryJobsFacet } from '@src/lib/home/registry/contract'
 import { MakePart } from '@src/lib/manufacturing/MakePart'
@@ -14,7 +21,7 @@ import { editorsService } from '@src/lib/editors/registry/contract'
 import { requireSuccess } from '@src/lib/editors/testViews'
 import { createProjectSessionService } from '@src/lib/projectSession/next/session'
 import { projectSessionService } from '@src/lib/projectSession/next/contract'
-import { PartPicker } from '@src/lib/manufacturing/PartPicker'
+import { PartPicker, usePartPicker } from '@src/lib/manufacturing/PartPicker'
 import type * as PartModule from '@src/lib/manufacturing/part'
 import type { Part } from '@src/lib/manufacturing/part'
 import type { FactoryDraft } from '@src/lib/manufacturing/account'
@@ -190,6 +197,7 @@ async function makeFromDesign(
   const account = createFactoryAccount('test', false, 'Personal')
   vi.spyOn(account, 'options').mockResolvedValue(options)
   const submit = vi.spyOn(account, 'submit')
+  const factoryState = signal({ account, generation: 1 })
   const projects = createProjectSessionService({
     readFile: vi.fn(async (path: string) =>
       new TextEncoder().encode(
@@ -205,7 +213,7 @@ async function makeFromDesign(
     contribute(factoryJobsFacet, () => [
       { id: 'previous', title: 'Bracket', status: 'In production' },
     ]),
-    provide(factoryService, signal({ account, generation: 1 })),
+    provide(factoryService, factoryState),
   ])
   const opening = openBracket(
     projects,
@@ -214,17 +222,14 @@ async function makeFromDesign(
   )
   const root = opening.project.peek().contents.path
   const tabs = registry.required(workspaceTabsService)
-  function visit(path: string) {
+  const project = cloudProjectId
+    ? { kind: 'cloud' as const, id: cloudProjectId }
+    : { kind: 'local' as const, path: root }
+  function visit(path?: string) {
     tabs.visitProject(
-      {
-        scope: 'file',
-        file: {
-          project: cloudProjectId
-            ? { kind: 'cloud', id: cloudProjectId }
-            : { kind: 'local', path: root },
-          path,
-        },
-      },
+      path
+        ? { scope: 'file', file: { project, path } }
+        : { scope: 'project', project },
       opening,
       projects.retain,
       'modeling',
@@ -253,7 +258,17 @@ async function makeFromDesign(
       .openEditor(root + '/flange.kcl', 'unsaved flange')
   )
   const show = () => render(<MakePart binding={{ opening, activePath }} />)
-  return { account, submit, visit, select, editor, show }
+  return {
+    account,
+    submit,
+    visit,
+    select,
+    editor,
+    show,
+    opening,
+    factoryState,
+    projects,
+  }
 }
 
 async function enterSpecs() {
@@ -266,7 +281,7 @@ async function enterSpecs() {
     fireEvent.change(screen.getByLabelText(label), { target: { value } })
 }
 
-it('opens the exact active part and its imports for review, without submitting', async () => {
+it('prefills the exact saved active model for Add part without adding a row', async () => {
   const { account, submit, select, editor, show } = await makeFromDesign()
   show()
   expect(
@@ -285,8 +300,8 @@ it('opens the exact active part and its imports for review, without submitting',
     changes: { from: 0, to: editor.state.doc.length, insert: 'later edit' },
   })
   await vi.waitFor(() => expect(select).toHaveBeenCalledWith('manufacture-kcl'))
-  const { parts, projectRoot } = account.draft.peek()
-  const part = parts?.[0]
+  const { candidate: part, parts, projectRoot } = account.draft.peek()
+  expect(parts).toBeUndefined()
   expect(projectRoot).toBe('/Bracket')
   expect(account.draft.peek().fields).toEqual({
     'flange.kcl:material': '6061 Aluminum',
@@ -433,19 +448,17 @@ it('can retry options for the selected project KCL model', async () => {
   account.dispose()
 })
 
-it('continues a single-part submission and applies spec changes without recapturing its model or drawing', async () => {
+it('updates prefilled specs without adding a row or recapturing the pending model', async () => {
   const { account, select, show } = await makeFromDesign()
   const draft: FactoryDraft = {
     projectRoot: '/Bracket',
-    parts: [
-      {
-        source: 'Bracket',
-        entry: 'flange.kcl',
-        files: [{ path: 'flange.kcl', data: new Blob(['captured model']) }],
-        project: { root: '/Bracket', pdfs: ['drawing.pdf'] },
-        drawings: [{ path: 'drawing.pdf' }],
-      },
-    ],
+    candidate: {
+      source: 'Bracket',
+      entry: 'flange.kcl',
+      files: [{ path: 'flange.kcl', data: new Blob(['captured model']) }],
+      project: { root: '/Bracket', pdfs: ['drawing.pdf'] },
+      drawings: [{ path: 'drawing.pdf' }],
+    },
     fields: {
       'flange.kcl:quantity': '3',
       'flange.kcl:notes': 'Keep the drawing',
@@ -461,7 +474,8 @@ it('continues a single-part submission and applies spec changes without recaptur
     screen.getByRole('button', { name: 'Manufacture your design' })
   )
   expect(select).toHaveBeenCalledWith('manufacture-kcl')
-  expect(account.draft.peek().parts).toBe(draft.parts)
+  expect(account.draft.peek().candidate).toBe(draft.candidate)
+  expect(account.draft.peek().parts).toBeUndefined()
   expect(account.draft.peek().fields).toEqual({
     'flange.kcl:quantity': '5',
     'flange.kcl:notes': 'Keep the drawing',
@@ -556,3 +570,101 @@ it.each(['pending', 'uncertain', 'copy'])(
     account.dispose()
   }
 )
+
+it('lists only saved project KCL and can choose a model other than the active editor', async () => {
+  const { account, opening } = await makeFromDesign('flange.kcl')
+  const select = vi.fn<(part: Part, root: string) => void>()
+  const { result } = renderHook(() =>
+    usePartPicker({ binding: { opening, activePath: 'flange.kcl' }, select })
+  )
+  expect(result.current.entries).toEqual([
+    'main.kcl',
+    'flange.kcl',
+    'insert.kcl',
+  ])
+  expect(result.current.selected).toBe('flange.kcl')
+  await act(() => result.current.chooseProjectPart('insert.stp'))
+  expect(select).not.toHaveBeenCalled()
+  expect(result.current.error).toMatch(/Choose a saved KCL/)
+  await act(() => result.current.chooseProjectPart('main.kcl'))
+  expect(select).toHaveBeenCalledOnce()
+  expect(select.mock.calls[0][0].entry).toBe('main.kcl')
+  expect(await select.mock.calls[0][0].files[0].data.text()).toBe('model')
+  account.dispose()
+})
+
+it('requires an explicit model choice in a project tab with no active editor', async () => {
+  const { account, opening, visit } = await makeFromDesign()
+  visit()
+  const select = vi.fn()
+  const { result } = renderHook(() =>
+    usePartPicker({ binding: { opening }, select })
+  )
+  expect(result.current.selected).toBeUndefined()
+  expect(result.current.entries).toContain('main.kcl')
+  await act(() => result.current.chooseProjectPart())
+  expect(select).not.toHaveBeenCalled()
+  await act(() => result.current.chooseProjectPart('main.kcl'))
+  expect(select).toHaveBeenCalledWith(
+    expect.objectContaining({ entry: 'main.kcl' }),
+    '/Bracket'
+  )
+  account.dispose()
+})
+
+it.each(['tab file', 'project listing', 'account'])(
+  'rejects an explicit choice if its %s changes during capture',
+  async (change) => {
+    const { account, opening, visit, projects, factoryState } =
+      await makeFromDesign()
+    const another = createFactoryAccount(
+      'another-test',
+      false,
+      'Another account'
+    )
+    const select = vi.fn()
+    const { result } = renderHook(() =>
+      usePartPicker({ binding: { opening, activePath: 'flange.kcl' }, select })
+    )
+    await act(async () => {
+      const reading = result.current.chooseProjectPart('main.kcl')
+      if (change === 'tab file') visit('insert.kcl')
+      else if (change === 'project listing')
+        projects.applyFileMutation(opening, {
+          type: 'renamed',
+          source: '/Bracket/main.kcl',
+          destination: '/Bracket/renamed.kcl',
+        })
+      else factoryState.value = { account: another, generation: 2 }
+      await reading
+    })
+    expect(select).not.toHaveBeenCalled()
+    account.dispose()
+    another.dispose()
+  }
+)
+
+it('opens an already-added single part without restarting Shipping', async () => {
+  const { account, select, show } = await makeFromDesign()
+  const submission: FactoryDraft = {
+    parts: [
+      {
+        source: 'Bracket',
+        entry: 'flange.kcl',
+        files: [{ path: 'flange.kcl', data: new Blob(['saved']) }],
+        project: { root: '/Bracket', pdfs: [] },
+      },
+    ],
+    shipping: true,
+    fields: { 'flange.kcl:quantity': '7' },
+  }
+  account.draft.value = submission
+  show()
+  expect(account.options).not.toHaveBeenCalled()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Manufacture your design' })
+  )
+  expect(select).toHaveBeenCalledWith('manufacture-kcl')
+  expect(account.draft.peek()).toBe(submission)
+  account.dispose()
+})

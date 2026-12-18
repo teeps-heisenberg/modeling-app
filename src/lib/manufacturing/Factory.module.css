@@ -31,6 +31,7 @@
   @apply gap-6;
 }
 .main {
+  min-height: 100%;
   max-inline-size: calc(min(100cqi, 52rem) - 2 * min(1rem, 6cqi));
   margin-inline: auto;
   padding-block: 0.5rem 1rem;
@@ -80,8 +81,22 @@
 .selectedPart {
   @apply flex min-w-0 flex-col gap-2 rounded-xl bg-2/60 p-3;
 }
+.sections {
+  @apply flex-1;
+}
+.detailsForm {
+  @apply flex min-w-0 flex-1 flex-col gap-6;
+}
 .formFields {
-  @apply m-0 flex min-w-0 flex-col gap-6 border-0 p-0;
+  @apply m-0 flex min-w-0 flex-1 flex-col gap-6 border-0 p-0;
+}
+.stepActions {
+  @apply sticky bottom-0 mt-auto flex flex-wrap items-center justify-between gap-2 border-t b-4/50 bg-default py-2;
+}
+@container quote (height < 12rem) {
+  .stepActions {
+    position: static;
+  }
 }
 .partActions {
   @apply flex flex-wrap items-center gap-2;

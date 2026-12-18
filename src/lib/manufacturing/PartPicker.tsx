@@ -20,6 +20,8 @@ import {
 } from '@src/lib/manufacturing/Portal'
 import { savedPart } from '@src/lib/manufacturing/project'
 import { factoryService } from '@src/lib/manufacturing/registry/contract'
+import type { FileEntry } from '@src/lib/project'
+import { projectFilePathParts } from '@src/lib/pathUtils'
 import { getRelativePathIfContained } from '@src/lib/paths'
 import {
   projectSessionService,
@@ -39,6 +41,33 @@ interface PickerProps {
   select: (part: Part, projectRoot: string) => void
 }
 
+function projectFiles(root: string, files: readonly FileEntry[]) {
+  const paths = new Map<string, string>()
+  const pdfs: string[] = []
+  for (const entry of files) {
+    const relative = getRelativePathIfContained(root, entry.path)?.replaceAll(
+      '\\',
+      '/'
+    )
+    if (
+      !relative ||
+      entry.metadata?.type === 'symlink' ||
+      /(^|\/)\./.test(relative)
+    )
+      continue
+    if (isProjectPdf(relative)) pdfs.push(relative)
+    if (
+      partExtension.test(relative) &&
+      projectFilePathParts(relative) &&
+      !/["\r\n]/.test(relative)
+    )
+      paths.set(relative, entry.path)
+  }
+  return { paths, pdfs }
+}
+
+const changed = 'The model or quote changed. Try again.'
+
 export function usePartPicker({
   binding,
   revision = false,
@@ -55,29 +84,18 @@ export function usePartPicker({
   const factory = app.registry.optional(factoryService)
   const state = factory?.value
   const account = state && 'account' in state ? state.account : undefined
-  const paths = new Map<string, string>()
-  const pdfs: string[] = []
-  if (root && opening && session?.currentSession.value === opening) {
-    for (const entry of session.listFiles()) {
-      const relative = getRelativePathIfContained(root, entry.path)?.replaceAll(
-        '\\',
-        '/'
-      )
-      if (
-        !relative ||
-        entry.metadata?.type === 'symlink' ||
-        /(^|\/)\./.test(relative)
-      )
-        continue
-      if (isProjectPdf(relative)) pdfs.push(relative)
-      if (partExtension.test(relative)) paths.set(relative, entry.path)
-    }
-  }
+  const { paths, pdfs } = projectFiles(
+    root ?? '',
+    root && opening && session?.currentSession.value === opening
+      ? session.listFiles()
+      : []
+  )
+  const entries = Array.from(paths.keys())
   const selected = current && paths.has(current) ? current : undefined
   const isStep = !!current && stepExtension.test(current)
   const scope = useMemo(
-    () => ({ opening, selected, account, revision }),
-    [opening, selected, account, revision]
+    () => ({ opening, current, account, revision }),
+    [opening, current, account, revision]
   )
   const [status, setStatus] = useState<{
     scope: typeof scope
@@ -96,23 +114,63 @@ export function usePartPicker({
   const selectedStatus = status?.scope === scope ? status : undefined
   const busy = selectedStatus?.busy ?? false
 
-  async function chooseProjectPart() {
-    if (!opening || !selected || !root || !project || busy) return
+  async function chooseProjectPart(requestedEntry?: string) {
+    const entry = requestedEntry ?? selected
+    if (!opening || !entry || !root || !project || busy) return
+    if (!paths.has(entry)) {
+      setStatus({
+        scope,
+        busy: false,
+        error: 'Choose a saved KCL model from this project.',
+      })
+      return
+    }
     task.current?.controller.abort()
     const controller = new AbortController()
     task.current = { scope, controller }
     setStatus({ scope, busy: true })
-    const tabId = tabs?.activeId.peek()
+    const getTab = () => {
+      const tabId = tabs?.activeId.peek()
+      return tabs?.items.peek().find((item) => item.id === tabId)
+    }
+    const tab = getTab()
     const signal = AbortSignal.any([
       controller.signal,
       opening.signal,
       ...(account ? [account.lifetime] : []),
     ])
     const id = project.storage?.projectId
+    const stillOwnsSelection = () => {
+      if (
+        session?.currentSession.peek() !== opening ||
+        opening.project.peek().contents.path !== root ||
+        opening.project.peek().storage?.projectId !== id ||
+        app.registry.optional(factoryService)?.peek() !== state
+      )
+        return false
+      if (!tabs) return true
+      const active = getTab()
+      return (
+        tab?.scope !== 'global' &&
+        tab?.opening === opening &&
+        active?.scope !== 'global' &&
+        active?.opening === opening &&
+        active.id === tab.id &&
+        active.scope === tab.scope &&
+        active.file === tab.file &&
+        (requestedEntry === undefined
+          ? tab.scope === 'file' && tab.file === entry
+          : current === undefined || tab.file === current)
+      )
+    }
 
     let error: string | undefined
     try {
       signal.throwIfAborted()
+      if (!stillOwnsSelection()) {
+        error = changed
+        return
+      }
       if (id && !account) {
         error = 'Sign in to use a saved project.'
         return
@@ -124,12 +182,12 @@ export function usePartPicker({
               account.orgId,
               id,
               root,
-              selected,
+              entry,
               revision
             )
           : await capturePart(
               project.metadata.title,
-              selected,
+              entry,
               async (name) => {
                 signal.throwIfAborted()
                 const absolute = paths.get(name)
@@ -140,25 +198,21 @@ export function usePartPicker({
                   absolute
                 )
                 signal.throwIfAborted()
+                if (!stillOwnsSelection()) return
                 return new Blob([(await opening.files.readBytes(name)).slice()])
               },
               async (data) => readImports(await app.wasmPromise)(data),
               { root, pdfs }
             )
       if (signal.aborted) return
-      const tab = tabs?.items.peek().find((item) => item.id === tabId)
       if (
-        session?.currentSession.peek() !== opening ||
-        opening.project.peek().contents.path !== root ||
-        opening.project.peek().storage?.projectId !== id ||
-        factory?.peek() !== state ||
-        (tabs &&
-          (tabs.activeId.peek() !== tabId ||
-            tab?.scope !== 'file' ||
-            tab.opening !== opening ||
-            tab.file !== selected))
+        !stillOwnsSelection() ||
+        (opening.project.peek().contents.children !==
+          project.contents.children &&
+          (!session ||
+            !projectFiles(root, session.listFiles()).paths.has(entry)))
       )
-        error = 'The model or quote changed. Try again.'
+        error = changed
       else if (isErr(result)) error = result.message
       else select(result, root)
     } catch {
@@ -176,6 +230,7 @@ export function usePartPicker({
 
   return {
     selected,
+    entries,
     chooseProjectPart,
     isStep,
     busy,

@@ -260,7 +260,7 @@ function JobDetail({
       draft.copyUncertain
     )
       return
-    if (draft.parts?.length && !draft.receipt) {
+    if ((draft.parts?.length || draft.candidate) && !draft.receipt) {
       if (draft.jobId === id && draft.jobVersionId === version.id) {
         back()
         return

@@ -50,6 +50,7 @@ function Request({
   const pending = account?.pending.value
   const part = parts[0]
   const invalidDraft =
+    (state.candidate && selectionError([state.candidate])) ||
     (parts.length > 0 && selectionError(parts, !!state.jobId)) ||
     (order &&
       (!part ||
@@ -60,7 +61,8 @@ function Request({
         ) ||
         order.lines.length !== parts.length ||
         order.lines.some((line, index) => line.part !== parts[index])))
-  const choosing = !part || picking !== undefined
+  const choosing =
+    (!account || !!state.jobId) && (!part || picking !== undefined)
   const [problem, setProblem] = useState('')
   const [canceling, setCanceling] = useState<FactoryDraft>()
   const root = binding?.opening.project.value.contents.path
@@ -71,7 +73,11 @@ function Request({
     draft.value = {}
   }
   const body = useRef<HTMLDivElement>(null)
-  const step = order ? 2 : choosing ? 0 : 1
+  const inDetails = state.jobId ? !choosing : state.shipping
+  const step = order ? 2 : inDetails ? 1 : 0
+  const labels = state.jobId
+    ? [parts.length > 1 ? 'Parts' : 'Part', 'Details', 'Review']
+    : ['Parts', 'Shipping', 'Review']
   useLayoutEffect(() => {
     if (body.current) body.current.scrollTop = 0
   }, [step, receipt])
@@ -207,18 +213,16 @@ function Request({
                   : 'Request a Zoo Manufacturing quote'}
               </h2>
               <ol className={styles.steps} aria-label="Job progress">
-                {[parts.length > 1 ? 'Parts' : 'Part', 'Details', 'Review'].map(
-                  (label, index) => (
-                    <li
-                      key={label}
-                      aria-current={step === index ? 'step' : undefined}
-                      data-complete={index < step}
-                    >
-                      <span>{index + 1}</span>
-                      {label}
-                    </li>
-                  )
-                )}
+                {labels.map((label, index) => (
+                  <li
+                    key={label}
+                    aria-current={step === index ? 'step' : undefined}
+                    data-complete={index < step}
+                  >
+                    <span>{index + 1}</span>
+                    {label}
+                  </li>
+                ))}
               </ol>
             </div>
             {state.jobId && (
@@ -257,7 +261,8 @@ function Request({
                 {message}
               </div>
             )}
-            {binding &&
+            {state.jobId &&
+              binding &&
               part &&
               ((projectRoot ?? part.project.root) !== root ||
                 (binding.activePath &&
@@ -369,7 +374,7 @@ function Request({
               <JobForm
                 parts={parts}
                 account={account}
-                opening={binding?.opening}
+                binding={binding}
                 change={(index) => {
                   if (draft.peek() !== state || account.pending.peek()) return
                   setProblem('')

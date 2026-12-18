@@ -17,6 +17,9 @@ import {
 // Keep one quote in memory for this signed-in account across project changes.
 export interface FactoryDraft {
   parts?: Part[]
+  // Only Add part promotes a selection into the order.
+  candidate?: Part
+  shipping?: boolean
   copyUncertain?: boolean
   picking?: number
   jobId?: string

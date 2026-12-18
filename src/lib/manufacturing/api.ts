@@ -52,6 +52,26 @@ export interface FactoryOptions {
   finishes: string[]
 }
 
+export function lineForPart(
+  part: Part,
+  catalog: FactoryOptions,
+  spec: (key: string) => string
+): Line | Error {
+  const quantity = Number(spec('quantity'))
+  if (!Number.isSafeInteger(quantity) || quantity < 1)
+    return new Error('Quantity must be a positive whole number.')
+  const material = spec('material').trim()
+  const finish = spec('finish').trim()
+  if (
+    !catalog.materials.includes(material) ||
+    !catalog.finishes.includes(finish)
+  )
+    return new Error(
+      'Select a material and finish from the Zoo Manufacturing catalog.'
+    )
+  return { part, material, finish, quantity, notes: spec('notes').trim() }
+}
+
 export interface Catalog extends FactoryOptions {
   addresses: AddressResponse[]
 }

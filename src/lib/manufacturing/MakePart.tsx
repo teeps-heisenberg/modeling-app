@@ -13,8 +13,12 @@ import type {
   FactoryDraft,
 } from '@src/lib/manufacturing/account'
 import type { FactoryOptions } from '@src/lib/manufacturing/api'
-import { Specifications } from '@src/lib/manufacturing/JobForm'
-import { partExtension, sameProject } from '@src/lib/manufacturing/part'
+import { Specifications } from '@src/lib/manufacturing/Specifications'
+import {
+  partExtension,
+  sameProject,
+  type Part,
+} from '@src/lib/manufacturing/part'
 import { type Binding, usePartPicker } from '@src/lib/manufacturing/PartPicker'
 import {
   FileUploadHelp,
@@ -75,7 +79,8 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
   const blocked =
     account?.pending.value || account?.uncertain.value || draft?.copyUncertain
   const unfinished = draft?.receipt ? undefined : draft?.parts
-  const existing = unfinished?.[0]
+  const candidate = draft?.receipt ? undefined : draft?.candidate
+  const existing = unfinished?.[0] ?? candidate
   const { selected, chooseProjectPart, busy, error, isStep } = usePartPicker({
     binding,
     select(part, projectRoot) {
@@ -84,30 +89,29 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
         return
       }
       void open({
-        parts: [part],
+        candidate: part,
         projectRoot,
         fields: edits,
       })
     },
   })
 
-  const alreadySelected =
-    !!selected &&
-    !!project &&
-    unfinished?.some(
-      (part) =>
-        part.entry === selected &&
-        part.project &&
-        sameProject(part.project, {
-          root: project.contents.path,
-          id: project.storage?.projectId,
-        })
+  function matches(part: Part) {
+    return (
+      !!selected &&
+      part.entry === selected &&
+      !!part.project &&
+      !!project &&
+      sameProject(part.project, {
+        root: project.contents.path,
+        id: project.storage?.projectId,
+      })
     )
-  const editSpecs =
-    alreadySelected &&
-    unfinished?.length === 1 &&
-    !draft?.jobId &&
-    draft?.picking === undefined
+  }
+  const matchingPart = unfinished?.some(matches)
+  const matchingCandidate = !!candidate && matches(candidate)
+  const alreadySelected = matchingPart || matchingCandidate
+  const editSpecs = matchingCandidate && !matchingPart
   const conflict = !!selected && !!existing && !alreadySelected
   const confirming = conflict && replace === draft && !blocked
   const fields = { ...(editSpecs ? draft?.fields : undefined), ...edits }
@@ -166,7 +170,6 @@ function QuoteSetup({ binding }: { binding?: Binding }) {
               ? {
                   ...draft,
                   fields,
-                  order: undefined,
                 }
               : undefined
           )

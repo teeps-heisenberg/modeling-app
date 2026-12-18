@@ -1,3 +1,8 @@
+import { projectDefinitions } from '@src/lib/workspaces/projectDefinitions'
+import { projectSessionService } from '@src/lib/projectSession/next/contract'
+import { effect } from '@preact/signals-core'
+import { createWorkspaceLibrary } from '@src/lib/workspaces/library'
+import { companionsFacet } from '@src/lib/workspaces/registry/companions'
 import { workspaceCommandProvider } from '@src/lib/workspaces/registry/clientCommands'
 import { useSignals } from '@preact/signals-react/runtime'
 import {
@@ -32,6 +37,8 @@ import { createWorkspaceTabs } from '@src/lib/workspaces/tabs'
 import type { WorkspaceCandidate } from '@src/lib/workspaces/matching'
 import {
   area,
+  homeComposer,
+  homePreview,
   modeling,
   withFiles,
   withProjectDrawer,
@@ -48,10 +55,12 @@ const Tabs = lazy(async () => ({
 }))
 
 export const presets: WorkspaceCandidate[] = [
+  { workspace: homeComposer },
+  { priority: -1, workspace: homePreview },
   {
     workspace: {
       id: 'home',
-      label: 'Home',
+      label: 'Libraries',
       defaultScope: 'global',
       defaultVersion: 2,
       layout: {
@@ -128,14 +137,47 @@ export default [
   factory({
     dependencies: {
       areas: observe(workspaceAreasFacet),
+      companions: observe(companionsFacet),
+      projects: observeService(projectSessionService),
       definitions: observe(workspaceDefinitionsFacet),
       router: observeService(routerService),
       settings: observeService(settingsService),
       editors: observeService(editorsService),
       save: observeService(editorSaveService),
     },
-    create: ({ router, editors, save, settings, areas, definitions }) => {
-      const store = createWorkspaceTabs()
+    create: ({
+      router,
+      editors,
+      save,
+      settings,
+      areas,
+      definitions,
+      companions,
+      projects,
+    }) => {
+      const library = createWorkspaceLibrary(
+        undefined,
+        companions,
+        areas,
+        (value) => {
+          const service = settings.current.peek()
+          if (!service?.current.peek().layout.workspaces) return false
+          service.send({
+            type: 'set.layout.workspaces',
+            data: { level: 'user', value },
+          })
+          return true
+        },
+        () =>
+          definitions
+            .peek()
+            .map(({ workspace }) => workspace)
+            .filter((w) => !w.id.startsWith('user.'))
+      )
+      const shared = projectDefinitions(
+        () => projects.current.value?.currentSession.value
+      )
+      const store = createWorkspaceTabs(library)
       const actions = createTabActions(
         store,
         () => router.current.value,
@@ -184,28 +226,7 @@ export default [
       return {
         items: [
           provide(workspaceTabsService, tabs),
-          workspaceCommandProvider(
-            tabs,
-            () => editors.current.value,
-            () => {
-              const service = settings.current.peek()
-              const setting = service?.current.peek().layout.workspaces
-              if (!service || !setting) return
-              return {
-                areas: areas.peek(),
-                personal: setting.currentSignal.peek(),
-                presets: definitions
-                  .peek()
-                  .map(({ workspace }) => workspace)
-                  .filter((w) => !w.id.startsWith('user.')),
-                update: (value) =>
-                  service.send({
-                    type: 'set.layout.workspaces',
-                    data: { level: 'user', value },
-                  }),
-              }
-            }
-          ),
+          workspaceCommandProvider(tabs, () => editors.current.value),
           contribute(appHeaderStartItemsFacet, () => ({
             id: 'workspace.tabs',
             order: -100,
@@ -239,14 +260,58 @@ export default [
           contribute(workspaceDefinitionsFacet, () =>
             (
               settings.current.value?.current.value.layout.workspaces
-                ?.currentSignal.value ?? []
+                ?.currentSignal.value ?? library.definitions.value
             ).map((workspace) => ({
               workspace,
               priority: workspace.fileRules?.length ? 2 : -1,
             }))
           ),
           ...commands,
+          contribute(workspaceDefinitionsFacet, () => shared.candidates.value),
+          ...(['arrange', 'undo', 'redo'] as const).map((action) =>
+            contribute(commandsFacet, () => {
+              const current = library.active.value
+              if (!current) return
+              const title =
+                action === 'arrange'
+                  ? 'Arrange Workspace'
+                  : action === 'undo'
+                    ? 'Undo layout change'
+                    : 'Redo layout change'
+              return {
+                id: 'workspaces.' + action,
+                name: action,
+                displayName: title,
+                description: title,
+                groupId: 'workspaces',
+                scopes: GLOBAL_COMMAND_SCOPES,
+                needsReview: false,
+                disabled:
+                  action === 'undo'
+                    ? !current.canUndo()
+                    : action === 'redo'
+                      ? !current.canRedo()
+                      : current.arranging.value,
+                onSubmit: () => {
+                  if (action === 'arrange') current.begin()
+                  else current[action]()
+                },
+              }
+            })
+          ),
         ],
+        start() {
+          const stopShared = shared.start()
+          const stopSettings = effect(() => {
+            const field =
+              settings.current.value?.current.value.layout.workspaces
+            if (field) library.definitions.value = field.currentSignal.value
+          })
+          return () => {
+            stopSettings()
+            stopShared()
+          }
+        },
         dispose: tabs.dispose,
       }
     },

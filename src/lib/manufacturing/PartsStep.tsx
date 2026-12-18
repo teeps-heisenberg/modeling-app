@@ -149,6 +149,10 @@ export function PartsStep({
     )
   }
 
+  function canEdit() {
+    return !account.readingPart.peek() && canWrite()
+  }
+
   function partIssue(part: Part, original?: Part) {
     const otherParts = parts.filter((item) => item !== original)
     const anchor = otherParts[0]?.project
@@ -225,7 +229,7 @@ export function PartsStep({
   }
 
   function clearSelection(focus: 'picker' | 'next' = 'picker') {
-    if (!canWrite() || busy) return
+    if (!canEdit()) return
     if (candidate)
       account.draft.value = {
         ...draft,
@@ -241,7 +245,7 @@ export function PartsStep({
   }
 
   function choose(entry: string) {
-    if (!canWrite() || busy || !canPick) return
+    if (!canEdit() || !canPick) return
     if (!entry) {
       clearSelection()
       return
@@ -266,7 +270,7 @@ export function PartsStep({
   }
 
   function editPart(part: Part) {
-    if (!canWrite() || busy) return
+    if (!canEdit()) return
     if (part === edit?.part) {
       heading.current?.focus()
       return
@@ -285,7 +289,7 @@ export function PartsStep({
   }
 
   function removePart(part: Part) {
-    if (!canWrite() || busy || !parts.includes(part)) return
+    if (!canEdit() || !parts.includes(part)) return
     const remaining = parts.filter((item) => item !== part)
     const fields = { ...draft.fields }
     for (const key of specKeys) delete fields[fieldName(part.entry, key)]
@@ -303,7 +307,7 @@ export function PartsStep({
   }
 
   function changeSpecs(next: PartSpecs) {
-    if (!canWrite() || !part) return
+    if (!canEdit() || !part) return
     if (edit) {
       account.draft.value = { ...draft, editing: { ...edit, specs: next } }
     } else {
@@ -345,7 +349,7 @@ export function PartsStep({
 
   function savePart(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!part || !specs || busy || !canWrite() || !showSpecs) return
+    if (!part || !specs || !canEdit() || !showSpecs) return
     if (edit && !parts.includes(edit.part)) {
       setProblem(changedDraft)
       return
@@ -409,7 +413,7 @@ export function PartsStep({
   }
 
   function next() {
-    if (!canWrite() || busy || !parts.length) return
+    if (!canEdit() || !parts.length) return
     if (dirty) {
       setProblem('Save or cancel your part changes before continuing.')
       return
@@ -663,7 +667,7 @@ export function PartsStep({
                     type="button"
                     variant="ghost"
                     onClick={() => {
-                      if (!canWrite()) return
+                      if (!canEdit()) return
                       account.draft.value = { ...draft, editing: undefined }
                       setProblem('')
                       heading.current?.focus()

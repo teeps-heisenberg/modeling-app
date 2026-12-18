@@ -93,6 +93,7 @@ export function createFactoryAccount(
   const nextPage = signal<string>()
   const loading = signal(false)
   const failed = signal(false)
+  const readingPart = signal<AbortSignal>()
   const pending = signal(false)
   const uncertain = signal(false)
   const clientFor = (signal: AbortSignal) =>
@@ -157,6 +158,7 @@ export function createFactoryAccount(
     detail,
     loading,
     failed,
+    readingPart,
     pending,
     uncertain,
     refresh,

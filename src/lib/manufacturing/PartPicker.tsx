@@ -1,4 +1,5 @@
 import { isErr } from '@src/lib/trap'
+import { signal } from '@preact/signals-core'
 import { useSignals } from '@preact/signals-react/runtime'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActionButton } from '@src/components/ActionButton'
@@ -78,6 +79,7 @@ export function usePartPicker({
   const opening = binding?.opening
   const project = opening?.project.value
   const root = project?.contents.path
+  const id = project?.storage?.projectId
   const current = binding?.activePath
   const session = app.registry.optional(projectSessionService)
   const tabs = app.registry.optional(workspaceTabsService)
@@ -94,14 +96,13 @@ export function usePartPicker({
   const selected = current && paths.has(current) ? current : undefined
   const isStep = !!current && stepExtension.test(current)
   const scope = useMemo(
-    () => ({ opening, current, account, revision }),
-    [opening, current, account, revision]
+    () => ({ opening, current, account, revision, root, id }),
+    [opening, current, account, revision, root, id]
   )
-  const [status, setStatus] = useState<{
-    scope: typeof scope
-    busy: boolean
-    error?: string
-  }>()
+  const [localRead] = useState(() => signal<AbortSignal>())
+  const readingPart = revision ? localRead : (account?.readingPart ?? localRead)
+  const busy = !!readingPart.value
+  const [status, setStatus] = useState<{ scope: typeof scope; error: string }>()
   const task = useRef<{ scope: typeof scope; controller: AbortController }>(
     undefined
   )
@@ -111,24 +112,18 @@ export function usePartPicker({
     },
     [scope]
   )
-  const selectedStatus = status?.scope === scope ? status : undefined
-  const busy = selectedStatus?.busy ?? false
 
   async function chooseProjectPart(requestedEntry?: string) {
     const entry = requestedEntry ?? selected
-    if (!opening || !entry || !root || !project || busy) return
+    if (!opening || !entry || !root || !project || readingPart.peek()) return
     if (!paths.has(entry)) {
       setStatus({
         scope,
-        busy: false,
         error: 'Choose a saved KCL model from this project.',
       })
       return
     }
-    task.current?.controller.abort()
     const controller = new AbortController()
-    task.current = { scope, controller }
-    setStatus({ scope, busy: true })
     const getTab = () => {
       const tabId = tabs?.activeId.peek()
       return tabs?.items.peek().find((item) => item.id === tabId)
@@ -139,7 +134,15 @@ export function usePartPicker({
       opening.signal,
       ...(account ? [account.lifetime] : []),
     ])
-    const id = project.storage?.projectId
+    if (signal.aborted) return
+    const release = () => {
+      if (task.current?.controller === controller) task.current = undefined
+      if (readingPart.peek() === signal) readingPart.value = undefined
+    }
+    signal.addEventListener('abort', release, { once: true })
+    task.current = { scope, controller }
+    setStatus(undefined)
+    readingPart.value = signal
     const stillOwnsSelection = () => {
       if (
         session?.currentSession.peek() !== opening ||
@@ -219,12 +222,9 @@ export function usePartPicker({
       error =
         'Could not read the part. Check your files and reopen the project.'
     } finally {
-      if (!controller.signal.aborted)
-        setStatus({
-          scope,
-          busy: false,
-          error: signal.aborted ? undefined : error,
-        })
+      signal.removeEventListener('abort', release)
+      if (!signal.aborted && error) setStatus({ scope, error })
+      release()
     }
   }
 
@@ -234,7 +234,7 @@ export function usePartPicker({
     chooseProjectPart,
     isStep,
     busy,
-    error: selectedStatus?.error,
+    error: status?.scope === scope ? status.error : undefined,
     project,
     hasParts: paths.size > 0,
   }

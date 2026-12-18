@@ -628,33 +628,39 @@ it('starts with a blank Parts chooser and only commits explicitly added models',
   )
 })
 
-it('shares pending part specs across Areas and blocks Shipping while either Area has unsaved edits', async () => {
+async function linkedAreas(files: string[], added: string[] = []) {
   const projects = createProjectSessionService({
     readFile: vi.fn(),
     writeFile: vi.fn(),
   })
-  await projectQuote(projects)
-  const files = ['pin.kcl', 'dimensions.pdf']
+  const account = await projectQuote(projects)
+  if (added.length)
+    account.draft.value = {
+      parts: added.map(cloudPart),
+      fields: partSpecFields(...added),
+    }
   const area = openAssembly(projects, { files })
+  const panes = (leftFile: string | null = 'pin.kcl') => (
+    <>
+      <section aria-label="Left Manufacturing Area">
+        {leftFile && area(leftFile)}
+      </section>
+      <section aria-label="Right Manufacturing Area">{area('pin.kcl')}</section>
+    </>
+  )
+  const pane = (name: 'Left' | 'Right') =>
+    within(screen.getByRole('region', { name: name + ' Manufacturing Area' }))
+  return { panes, pane }
+}
+
+it('shares pending part specs across Areas and blocks Shipping while either Area has unsaved edits', async () => {
+  const files = ['pin.kcl', 'dimensions.pdf']
+  const { panes, pane } = await linkedAreas(files)
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => assemblyResponse(files))
   )
-  const view = () =>
-    render(
-      <>
-        <section aria-label="Left Manufacturing Area">
-          {area('pin.kcl')}
-        </section>
-        <section aria-label="Right Manufacturing Area">
-          {area('pin.kcl')}
-        </section>
-      </>
-    )
-  const pane = (name: 'Left' | 'Right') =>
-    within(screen.getByRole('region', { name: name + ' Manufacturing Area' }))
-
-  const first = view()
+  const first = render(panes())
   await chooseModel('pin.kcl', pane('Left'))
   await pane('Left').findByLabelText('Material')
   fillField('Material', 'Aluminum', pane('Left'))
@@ -673,7 +679,7 @@ it('shares pending part specs across Areas and blocks Shipping while either Area
   expect(screen.queryByRole('button', { name: 'Edit pin.kcl' })).toBeNull()
 
   first.unmount()
-  view()
+  render(panes())
   expect(await pane('Right').findByLabelText('Quantity')).toHaveValue(7)
   expect(pane('Right').getByLabelText('Notes (optional)')).toHaveValue(
     'Deburr edges'
@@ -705,38 +711,109 @@ it('shares pending part specs across Areas and blocks Shipping while either Area
   )
 })
 
-it('resets an aborted read when switching files in the same project and allows retry', async () => {
-  const projects = createProjectSessionService({
-    readFile: vi.fn(),
-    writeFile: vi.fn(),
-  })
-  await projectQuote(projects)
-  const files = ['pin.kcl', 'spacer.kcl']
-  const area = openAssembly(projects, { files })
-  const response = Promise.withResolvers<Response>()
-  const request = vi
-    .fn<typeof fetch>(async () => assemblyResponse(files))
-    .mockReturnValueOnce(response.promise)
-  vi.stubGlobal('fetch', request)
+it.each(['succeeds', 'fails'])(
+  'shows a pending part read in both Areas and pauses Next until it %s',
+  async (outcome) => {
+    const files = ['pin.kcl', 'spacer.kcl']
+    const { panes, pane } = await linkedAreas(files, ['pin.kcl'])
+    const response = Promise.withResolvers<Response>()
+    const request = vi.fn<typeof fetch>(() => response.promise)
+    vi.stubGlobal('fetch', request)
+    render(panes())
+    const left = pane('Left')
+    const right = pane('Right')
+    await chooseModel('spacer.kcl', left)
 
-  const view = render(area('pin.kcl'))
-  await chooseModel('pin.kcl')
-  await screen.findByText(/reading part/i)
-  view.rerender(area('spacer.kcl'))
-  await act(async () => {
-    response.resolve(assemblyResponse(files))
-    await response.promise
-  })
-  expect(screen.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
-    ''
-  )
-  expect(screen.queryByText(/reading part/i)).toBeNull()
-  expect(screen.queryByLabelText('Quantity')).toBeNull()
-  await chooseModel('pin.kcl')
-  expect(await screen.findByLabelText('Quantity')).toHaveValue(1)
-  expect(screen.getByRole('button', { name: 'Add part' })).toBeVisible()
-  expect(request).toHaveBeenCalledTimes(2)
-})
+    for (const pane of [left, right]) {
+      expect(await pane.findByText('Reading part…')).toBeVisible()
+      const next = pane.getByRole('button', { name: 'Next: Shipping' })
+      expect(next).toBeDisabled()
+      fireEvent.click(next)
+      expect(pane.queryByLabelText('Recipient')).toBeNull()
+    }
+    expect(
+      right.getByRole('combobox', { name: 'Project Files' })
+    ).toBeDisabled()
+    await chooseModel('spacer.kcl', right)
+    expect(request).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      if (outcome === 'succeeds') response.resolve(assemblyResponse(files))
+      else response.reject(new Error('Offline'))
+    })
+    for (const pane of [left, right]) {
+      expect(pane.queryByText('Reading part…')).toBeNull()
+      expect(pane.getByRole('button', { name: 'Next: Shipping' })).toBeEnabled()
+    }
+    if (outcome === 'fails') {
+      expect(await left.findByRole('alert')).toHaveTextContent(
+        'Could not read the part.'
+      )
+      expect(
+        right.getByRole('combobox', { name: 'Project Files' })
+      ).toHaveValue('')
+      return
+    }
+    for (const pane of [left, right]) {
+      expect(pane.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
+        'spacer.kcl'
+      )
+    }
+    clickButton('Next: Shipping', right)
+    expect(await right.findByRole('alert')).toHaveTextContent(
+      'Add this part or clear the selection to continue.'
+    )
+    expect(right.queryByLabelText('Recipient')).toBeNull()
+  }
+)
+
+it.each(['switching files', 'closing the Area'])(
+  'releases an aborted part read in both Areas immediately after %s',
+  async (change) => {
+    const files = ['pin.kcl', 'spacer.kcl', 'plate.kcl']
+    const { panes, pane } = await linkedAreas(files, ['pin.kcl'])
+    const canceledRead = Promise.withResolvers<Response>()
+    const activeRead = Promise.withResolvers<Response>()
+    const request = vi
+      .fn<typeof fetch>()
+      .mockReturnValueOnce(canceledRead.promise)
+      .mockReturnValueOnce(activeRead.promise)
+    vi.stubGlobal('fetch', request)
+
+    const view = render(panes())
+    const left = pane('Left')
+    const right = pane('Right')
+    await chooseModel('spacer.kcl', left)
+    expect(await right.findByText('Reading part…')).toBeVisible()
+    view.rerender(panes(change === 'switching files' ? 'spacer.kcl' : null))
+
+    expect(right.queryByText('Reading part…')).toBeNull()
+    expect(right.getByRole('button', { name: 'Next: Shipping' })).toBeEnabled()
+    expect(right.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
+      ''
+    )
+    await chooseModel('plate.kcl', right)
+    expect(await right.findByText('Reading part…')).toBeVisible()
+    await act(async () => {
+      canceledRead.resolve(assemblyResponse(files))
+      await canceledRead.promise
+    })
+    expect(right.getByText('Reading part…')).toBeVisible()
+    expect(right.getByRole('button', { name: 'Next: Shipping' })).toBeDisabled()
+    expect(right.queryByLabelText('Quantity')).toBeNull()
+
+    await act(async () => {
+      activeRead.resolve(assemblyResponse(files))
+      await activeRead.promise
+    })
+    expect(right.queryByText('Reading part…')).toBeNull()
+    expect(right.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
+      'plate.kcl'
+    )
+    expect(await right.findByLabelText('Quantity')).toHaveValue(1)
+    expect(request).toHaveBeenCalledTimes(2)
+  }
+)
 
 it('keeps a pending part tied to its source project when filenames match', async () => {
   const projects = createProjectSessionService({

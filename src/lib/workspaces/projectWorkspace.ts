@@ -113,9 +113,8 @@ export function createProjectWorkspace(
     const candidates = inputs.definitions.value
       .filter(
         (candidate) =>
-          (candidate.workspace.id !== 'home.preview' ||
-            target.workspace === 'home.preview') &&
-          matchesWorkspace(candidate, context)
+          candidate.workspace.id !== 'home.preview' ||
+          target.workspace === 'home.preview'
       )
       .map((candidate) =>
         candidate.workspace.id === newProjectHome.id &&
@@ -138,12 +137,14 @@ export function createProjectWorkspace(
         filePath
       )
     )
+    // Home and Interface already have file-scoped choices in the preview.
     const globals =
       workspace?.id === 'home.preview'
         ? inputs.definitions.value.filter(
-            ({ workspace }) =>
-              workspace.defaultScope === 'global' &&
-              workspace.id !== 'home.composer'
+            (candidate) =>
+              matchesWorkspace(candidate, { tab: { scope: 'global' } }) &&
+              candidate.workspace.id !== 'home.composer' &&
+              candidate.workspace.id !== 'api'
           )
         : []
     const definition = workspace === newProjectHome ? homePreview : workspace
@@ -279,7 +280,6 @@ export function createProjectWorkspace(
         arrangement,
         shared,
         options: [...options, ...globalWorkspaceOptions(globals)],
-        library: tabs?.library,
         share: project.metadata.readWriteAccess
           ? (item: Workspace) =>
               saveToProject(

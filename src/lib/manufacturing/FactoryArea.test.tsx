@@ -903,6 +903,7 @@ async function newJobFromLocalProject(draft: FactoryDraft) {
       <ModalContainer enterTimeout={0} exitTimeout={0} />
     </>
   )
+  await screen.findByRole('button', { name: 'Submit a New Job' })
   return { account, request, select }
 }
 

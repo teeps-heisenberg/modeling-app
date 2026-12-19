@@ -208,7 +208,7 @@ it('places all four widgets under a single Welcome Area header', async () => {
   await user.click(welcome.getByRole('button', { name: 'Show area types' }))
   expect(screen.getByRole('option', { name: 'Welcome Area' })).toBeVisible()
   expect(
-    screen.getByRole('option', { name: /^Manufactur(e|ing)$/ })
+    screen.getByRole('option', { name: /^(Manufacture|Manufacturing)$/ })
   ).toHaveTextContent(/^Manufacturing$/)
   expect(screen.getByRole('option', { name: 'Interface' })).toBeVisible()
   expect(screen.queryByRole('option', { name: /^(Design|Extend)$/ })).toBeNull()
@@ -235,7 +235,7 @@ it('keeps the Manufacturing Area available independently of the Manufacture card
       hasAnalysis
     )
     expect(
-      screen.getByRole('option', { name: /^Manufactur(e|ing)$/ })
+      screen.getByRole('option', { name: /^(Manufacture|Manufacturing)$/ })
     ).toHaveTextContent(/^Manufacturing$/)
     await user.keyboard('{Escape}')
   }

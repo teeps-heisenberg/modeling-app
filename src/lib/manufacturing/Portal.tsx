@@ -5,6 +5,13 @@ import {
 import { CustomIcon } from '@src/components/CustomIcon'
 import { ActionButton } from '@src/components/ActionButton'
 import { useSignals } from '@preact/signals-react/runtime'
+import { useContext, useState } from 'react'
+import { ProjectZookeeperContext } from '@src/lib/zookeeper/components/ProjectZookeeperContext'
+import {
+  firstPromptKey,
+  firstPrompts,
+} from '@src/lib/zookeeper/components/composerDraft'
+import { homeComposerPrompts } from '@src/lib/zookeeper/registry/composer'
 import { useApp } from '@src/lib/boot'
 import {
   foreignImportMessage,
@@ -78,6 +85,16 @@ function SolidHelp({ issue }: { issue: MultipleSolidsError }) {
   const sessions = registry.optional(projectSessionService)
   const opening = sessions?.currentSession.value
   const project = opening?.project.value
+  const context = useContext(ProjectZookeeperContext)
+  const controller =
+    context && context.opening === opening
+      ? context.controller.value
+      : undefined
+  const conversationId = controller?.currentConversationId.value
+  const [request, setRequest] = useState<{
+    issue: MultipleSolidsError
+    problem?: string
+  }>()
   const visibility = registry.optional(workspaceVisibilityService)
   const chat = registry
     .observe(workspaceAreasFacet)
@@ -93,42 +110,103 @@ function SolidHelp({ issue }: { issue: MultipleSolidsError }) {
   )
     return null
 
-  if (visibility.isOpen(chat.id))
+  const asked = request?.issue === issue && !request.problem
+
+  function ask() {
+    if (
+      !context ||
+      !controller ||
+      context.controller.peek() !== controller ||
+      !context.auth.peek()?.isLoggedIn.peek() ||
+      controller.projectPath !== project?.contents.path ||
+      controller.showManualConnect.peek()
+    )
+      return 'Connect Zookeeper to this project, then try again.'
+    const state = controller.actor.getSnapshot().context
+    if (state.abruptlyClosed || state.setupFailed || state.accessDeniedCode)
+      return 'Connect Zookeeper to this project, then try again.'
+    if (
+      controller.currentConversationId.peek() !== conversationId ||
+      controller.isClearingChat.peek() ||
+      controller.hasPendingWork.peek() ||
+      controller.queue.peek().length
+    )
+      return 'Wait for Zookeeper to finish, then try again.'
+
+    const source =
+      context.editor.peek()?.src.peek() ?? controller.activeFilePath?.()
+    if (!source || !sessions?.listFiles().some((file) => file.path === source))
+      return 'Open a file in this project, then try again.'
+
+    // The first message changes the composer's draft key. Leave unsent text
+    // and attachments visible until the user finishes that draft.
+    const path = controller.projectPath
+    if (
+      registry.optional(homeComposerPrompts)?.activeKey.peek() ===
+        firstPromptKey(path) &&
+      firstPrompts.peek().some((draft) => draft.projectPath === path)
+    )
+      return 'Finish your unsent Zookeeper message, then try again.'
+
+    const prompt = [
+      'How can I get this project ready to submit to Zoo Manufacturing?',
+      'ZDS found multiple solid bodies in ' + JSON.stringify(issue.entry) + '.',
+      'Review the project and suggest how to prepare one solid body per KCL file while keeping the assembly intact.',
+      'Which files and quantities should I select? Ask me if the intended parts are unclear.',
+      'Give me a plan only. Do not edit files or submit a job.',
+    ].join(' ')
+    const mode = context.settings.peek().current.peek().app.zookeeperMode
+    try {
+      controller.sendOrQueue(prompt, mode.project ?? mode.user, [])
+    } catch {
+      return 'Could not ask Zookeeper. Check the project chat and try again.'
+    }
+  }
+
+  if (asked && visibility.isOpen(chat.id))
     return (
       <p className="m-0 text-sm" role="status">
-        <strong>Ask Zookeeper:</strong> “How can I split {issue.entry} into one
-        KCL file per part?”
+        Follow the conversation in Zookeeper.
       </p>
     )
   return (
-    <ActionButton
-      Element="button"
-      type="button"
-      variant="secondary"
-      size="sm"
-      className="self-start"
-      onClick={() => {
-        if (
-          !opening ||
-          opening.signal.aborted ||
-          sessions?.currentSession.peek() !== opening
-        )
-          return
-        visibility.setOpen(chat, true)
-        const workspace = registry
-          .optional(workspaceTabsService)
-          ?.library.active.peek()
-        const pane =
-          workspace &&
-          leaves(workspace.get()).find(
-            (item) => item.areaId === chat.id && !item.collapsed
+    <>
+      <ActionButton
+        Element="button"
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="self-start"
+        onClick={() => {
+          if (
+            !opening ||
+            opening.signal.aborted ||
+            sessions?.currentSession.peek() !== opening ||
+            !opening.project.peek().metadata.readWriteAccess
           )
-        if (pane) workspace.revealPlacement(pane.id)
-      }}
-    >
-      <CustomIcon name="sparkles" className="size-4 text-chat" aria-hidden />
-      Open Zookeeper for help
-    </ActionButton>
+            return
+          visibility.setOpen(chat, true)
+          const workspace = registry
+            .optional(workspaceTabsService)
+            ?.library.active.peek()
+          const pane =
+            workspace &&
+            leaves(workspace.get()).find(
+              (item) => item.areaId === chat.id && !item.collapsed
+            )
+          if (pane) workspace.revealPlacement(pane.id)
+          if (!asked) setRequest({ issue, problem: ask() })
+        }}
+      >
+        <CustomIcon name="sparkles" className="size-4 text-chat" aria-hidden />
+        {asked ? 'Show Zookeeper' : 'Ask Zookeeper for help'}
+      </ActionButton>
+      {request?.issue === issue && request.problem && (
+        <p className="m-0 text-sm" role="status">
+          {request.problem}
+        </p>
+      )}
+    </>
   )
 }
 

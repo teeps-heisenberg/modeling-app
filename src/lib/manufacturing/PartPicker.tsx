@@ -335,7 +335,7 @@ export function PartPicker({
           </>
         )}
       </section>
-      {busy && <output>Reading part…</output>}
+      {busy && <output>Analyzing part…</output>}
       {error && <ModelError issue={error} />}
     </div>
   )

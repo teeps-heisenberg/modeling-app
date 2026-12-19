@@ -28,6 +28,7 @@ import {
   within,
 } from '@testing-library/react'
 import { contribute, type Extension, provide, Registry, slot } from 'plankton'
+import type { ContextType } from 'react'
 import ModalContainer from 'react-modal-promise'
 import { onTestFinished, afterEach, expect, it, vi } from 'vitest'
 import {
@@ -91,6 +92,8 @@ import {
 } from '@src/lib/workspaces/layout'
 import { routerService } from '@src/registry/contracts/router'
 import { createRouterRegistryService } from '@src/registry/extensions/router'
+import { ProjectZookeeperContext } from '@src/lib/zookeeper/components/ProjectZookeeperContext'
+import type { ZookeeperSessionController } from '@src/lib/zookeeper/registry/controller'
 
 const { checkBodies } = vi.hoisted(() => ({
   checkBodies: vi.fn<typeof checkJobBodies>(async () => new Map()),
@@ -737,7 +740,7 @@ it.each(['succeeds', 'fails'])(
     await chooseModel('spacer.kcl', left)
 
     for (const pane of [left, right]) {
-      expect(await pane.findByText('Reading part…')).toBeVisible()
+      expect(await pane.findByText('Analyzing part…')).toBeVisible()
       const next = pane.getByRole('button', { name: 'Next: Shipping' })
       expect(next).toBeDisabled()
       fireEvent.click(next)
@@ -754,7 +757,7 @@ it.each(['succeeds', 'fails'])(
       else response.reject(new Error('Offline'))
     })
     for (const pane of [left, right]) {
-      expect(pane.queryByText('Reading part…')).toBeNull()
+      expect(pane.queryByText('Analyzing part…')).toBeNull()
       expect(pane.getByRole('button', { name: 'Next: Shipping' })).toBeEnabled()
     }
     if (outcome === 'fails') {
@@ -796,21 +799,21 @@ it.each(['switching files', 'closing the Area'])(
     const left = pane('Left')
     const right = pane('Right')
     await chooseModel('spacer.kcl', left)
-    expect(await right.findByText('Reading part…')).toBeVisible()
+    expect(await right.findByText('Analyzing part…')).toBeVisible()
     view.rerender(panes(change === 'switching files' ? 'spacer.kcl' : null))
 
-    expect(right.queryByText('Reading part…')).toBeNull()
+    expect(right.queryByText('Analyzing part…')).toBeNull()
     expect(right.getByRole('button', { name: 'Next: Shipping' })).toBeEnabled()
     expect(right.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
       ''
     )
     await chooseModel('plate.kcl', right)
-    expect(await right.findByText('Reading part…')).toBeVisible()
+    expect(await right.findByText('Analyzing part…')).toBeVisible()
     await act(async () => {
       canceledRead.resolve(assemblyResponse(files))
       await canceledRead.promise
     })
-    expect(right.getByText('Reading part…')).toBeVisible()
+    expect(right.getByText('Analyzing part…')).toBeVisible()
     expect(right.getByRole('button', { name: 'Next: Shipping' })).toBeDisabled()
     expect(right.queryByLabelText('Quantity')).toBeNull()
 
@@ -818,7 +821,7 @@ it.each(['switching files', 'closing the Area'])(
       activeRead.resolve(assemblyResponse(files))
       await activeRead.promise
     })
-    expect(right.queryByText('Reading part…')).toBeNull()
+    expect(right.queryByText('Analyzing part…')).toBeNull()
     expect(right.getByRole('combobox', { name: 'Project Files' })).toHaveValue(
       'plate.kcl'
     )
@@ -1126,10 +1129,38 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
     projects.retain,
     'manufacture-kcl'
   )
-  render(view)
+  const showManualConnect = signal(true)
+  const sendOrQueue = vi.fn<ZookeeperSessionController['sendOrQueue']>()
+  const chat = {
+    opening: view.props.opening,
+    editor: signal(view.props.active.editor),
+    auth: signal({ isLoggedIn: signal(true) }),
+    settings: signal({
+      current: signal({
+        app: { zookeeperMode: { project: 'project-mode', user: 'user-mode' } },
+      }),
+    }),
+    controller: signal({
+      projectPath: '/Assembly',
+      actor: { getSnapshot: () => ({ context: {} }) },
+      sendOrQueue,
+      showManualConnect,
+      queue: signal([]),
+      hasPendingWork: signal(false),
+      isClearingChat: signal(false),
+      currentConversationId: signal('existing-chat'),
+    }),
+  } as unknown as NonNullable<ContextType<typeof ProjectZookeeperContext>>
+  render(
+    <ProjectZookeeperContext.Provider value={chat}>
+      {view}
+    </ProjectZookeeperContext.Provider>
+  )
 
   await chooseModel(entry)
   await waitFor(() => expect(checkBodies).toHaveBeenCalledOnce())
+  expect(screen.getByText('Analyzing part…')).toBeVisible()
+  expect(sendOrQueue).not.toHaveBeenCalled()
   expect(screen.queryByLabelText('Material')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add part' })).toBeNull()
   await act(async () => {
@@ -1145,11 +1176,43 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
   expect(picker).toHaveAttribute('aria-describedby', warning.id)
   expect(picker).toBeInvalid()
   const draft = account.draft.peek()
+  expect(sendOrQueue).not.toHaveBeenCalled()
   expect(visibility.isOpen('ttc')).toBe(false)
-  clickButton('Open Zookeeper for help')
+  const help = await screen.findByRole('button', {
+    name: 'Ask Zookeeper for help',
+  })
+  fireEvent.click(help)
   expect(visibility.isOpen('ttc')).toBe(true)
   expect(arrangement.reveal.peek()).toEqual({ placementId: 'chat' })
-  expect(await screen.findByText(/How can I split bracket.kcl/)).toBeVisible()
+  expect(
+    await screen.findByText(
+      'Connect Zookeeper to this project, then try again.'
+    )
+  ).toBeVisible()
+  expect(sendOrQueue).not.toHaveBeenCalled()
+
+  act(() => {
+    showManualConnect.value = false
+  })
+  clickButton('Ask Zookeeper for help')
+  await waitFor(() =>
+    expect(sendOrQueue).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(entry),
+      'project-mode',
+      []
+    )
+  )
+  const [prompt] = sendOrQueue.mock.calls[0]
+  expect(prompt).toMatch(/ready to submit to Zoo Manufacturing/i)
+  expect(prompt).toMatch(/plan only/i)
+  expect(prompt).not.toContain('pin.kcl')
+  expect(
+    screen.getByText('Follow the conversation in Zookeeper.')
+  ).toBeVisible()
+  act(() => visibility.setOpen({ id: 'ttc', scope: 'project' }, false))
+  clickButton('Show Zookeeper')
+  expect(visibility.isOpen('ttc')).toBe(true)
+  expect(sendOrQueue).toHaveBeenCalledOnce()
   expect(navigate).not.toHaveBeenCalled()
   expect(account.draft.peek()).toBe(draft)
   expect(screen.queryByLabelText('Material')).toBeNull()
@@ -1163,7 +1226,11 @@ it('rejects a multi-solid model before showing specs and lets a corrected save b
   expect(await screen.findByLabelText('Material')).toBeEnabled()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(account.draft.peek().candidate?.project.version).toBeUndefined()
-  expect(screen.queryByText(/How can I split/)).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Ask Zookeeper for help' })
+  ).toBeNull()
+  expect(screen.queryByText('Follow the conversation in Zookeeper.')).toBeNull()
+  expect(sendOrQueue).toHaveBeenCalledOnce()
   expect(screen.getByRole('combobox', { name: 'Project Files' })).toBeValid()
   expect(
     checkBodies.mock.calls.map(([, , parts]) =>
@@ -1402,7 +1469,7 @@ it('preserves the draft and retries body validation after a rejected confirmatio
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent(foreignImportMessage)
   expect(
-    screen.queryByRole('button', { name: 'Open Zookeeper for help' })
+    screen.queryByRole('button', { name: 'Ask Zookeeper for help' })
   ).toBeNull()
   expect(
     within(alert).getByRole('link', { name: 'Zoo Manufacturing web portal' })

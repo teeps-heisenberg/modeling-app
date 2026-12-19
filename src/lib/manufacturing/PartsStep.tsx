@@ -584,7 +584,7 @@ export function PartsStep({
                   {otherProject}
                 </p>
               )}
-              {busy && <output className={styles.note}>Reading part…</output>}
+              {busy && <output className={styles.note}>Analyzing part…</output>}
               {unavailableEntry && !busy && !foreignProject && project && (
                 <p className={styles.note}>
                   Choose a saved KCL model from Project Files.

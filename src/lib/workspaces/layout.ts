@@ -14,7 +14,6 @@ import * as Schema from 'effect/Schema'
 import {
   area as presetArea,
   designToolbar,
-  manufactureShortcut,
   modeling,
   stackDesignFiles,
   withFiles,
@@ -299,77 +298,6 @@ function addLibraries(root: Layout): Layout {
   }
 }
 
-// Move Manufacture beside chat in the original Design sidebars.
-function upgradeDesignTools(root: Layout, version: number): Layout {
-  const addMake =
-    version < 4 && !leaves(root).some((item) => item.areaId === 'factory.make')
-
-  function columns(node: Layout): Layout[] | undefined {
-    if (node.kind === 'area') {
-      if (version < 3 && addMake && node.id === 'ttc' && node.areaId === 'ttc')
-        return [manufactureShortcut(), node]
-      return
-    }
-    if (node.direction !== 'vertical') return
-    if (
-      version < 3 &&
-      addMake &&
-      node.id === 'right-toolbar' &&
-      node.children.length === 2 &&
-      node.children[0].kind === 'area' &&
-      node.children[0].areaId === 'zookeeper.recent' &&
-      node.children[1].kind === 'area' &&
-      node.children[1].areaId === 'ttc'
-    )
-      return [manufactureShortcut(), node]
-    if (node.id === 'right-toolbar' && node.children.length === 1)
-      return columns(node.children[0])
-
-    const [analysis, make, chat] = node.children
-    if (
-      analysis?.kind !== 'area' ||
-      analysis.areaId !== 'analysis' ||
-      make?.kind !== 'area'
-    )
-      return
-    if (node.children.length === 2 && addMake && make.areaId === 'ttc')
-      return [manufactureShortcut(), make]
-    if (
-      node.children.length === 3 &&
-      make.areaId === 'factory.make' &&
-      chat?.kind === 'area' &&
-      chat.areaId === 'ttc'
-    )
-      return [make, chat]
-  }
-
-  function visit(node: Layout): Layout {
-    if (node.kind === 'area') return node
-    const last = node.children.at(-1)
-    const sidebar = node.direction === 'horizontal' && last && columns(last)
-    if (!sidebar) return { ...node, children: node.children.map(visit) }
-    const sizes = [...node.sizes]
-    // Give the new column room while keeping the other widths proportional.
-    sizes.splice(-1, 0, sizes.reduce((sum, size) => sum + size, 0) * 0.23)
-    return {
-      ...node,
-      sizes,
-      children: [...node.children.slice(0, -1), ...sidebar],
-    }
-  }
-
-  const sidebar = columns(root)
-  if (sidebar)
-    return {
-      kind: 'split',
-      id: 'design-sidebar',
-      direction: 'horizontal',
-      sizes: [23, 24],
-      children: sidebar,
-    }
-  return visit(root)
-}
-
 // Stack Libraries and Files in the original four-column Manufacture layout.
 function upgradeManufacture(root: Layout): Layout {
   if (
@@ -455,7 +383,9 @@ function upgradeInterfaceLayout(root: Layout, preset: Layout): Layout {
 }
 
 // Retire only these built-in types. Other missing plugins can come back.
+const retiredManufacture = ['factory.make', 'home.manufacture']
 const retiredAreas = new Set([
+  ...retiredManufacture,
   'analysis',
   'home.analysis',
   'assembly-guide',
@@ -499,7 +429,14 @@ function migrateAreas(root: Layout): Layout {
       sizes: sizes.some(Boolean) ? sizes : sizes.map(() => 1),
     }
   }
-  return visit(root) ?? presetArea(root.id, 'global', emptyId)
+  const remaining = visit(root)
+  if (remaining) return remaining
+  const shortcut = items.find((item) =>
+    retiredManufacture.includes(item.areaId)
+  )
+  return shortcut
+    ? presetArea(shortcut.id, 'global', 'manufacturing')
+    : presetArea(root.id, 'global', emptyId)
 }
 
 export type Arrangement = ReturnType<typeof createArrangement>
@@ -590,8 +527,6 @@ export function createArrangement(
           updated = updateLayout(updated, 'left-toolbar', (node) =>
             designToolbar(node, parsed.defaultVersion)
           )
-        if (upgradeDesign)
-          updated = upgradeDesignTools(updated, parsed.defaultVersion)
         layout = validLayout(updated, workspace.defaultScope)
           ? updated
           : restored
@@ -607,9 +542,7 @@ export function createArrangement(
       const previous = previousDesignLayout(workspace)
       const migrated = migrateV1(previous ?? layout, migrateV6(legacy))
       if (migrated)
-        layout = previous
-          ? upgradeDesignTools(stackDesignFiles(addLibraries(migrated)), 1)
-          : migrated
+        layout = previous ? stackDesignFiles(addLibraries(migrated)) : migrated
     }
   } catch {
     writable = false

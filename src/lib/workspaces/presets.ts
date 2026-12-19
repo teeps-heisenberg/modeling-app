@@ -151,12 +151,6 @@ export const modeling = {
   ],
 } satisfies Layout
 
-export function manufactureShortcut(hasProject = true) {
-  return hasProject
-    ? area('factory.make', 'project', 'factory.make', true)
-    : area('factory.make', 'global', 'home.manufacture', true)
-}
-
 // The v6 toolbar follows the Files move. Keep each pane paired with its weight.
 export function designToolbar(node: Layout, version = 6): Layout {
   if (
@@ -290,7 +284,7 @@ export function designLayout(
     kind: 'split',
     id: 'design',
     direction: 'horizontal',
-    sizes: [21, 19, 36, 23, 24],
+    sizes: [21, 19, 36, 24],
     children: [
       {
         kind: 'split',
@@ -314,7 +308,6 @@ export function designLayout(
         : scope === 'code'
           ? area('codeEditor', 'file', 'editors.code')
           : area('viewer', 'global', 'factory.viewer'),
-      manufactureShortcut(hasProject),
       hasProject
         ? projectChat
         : {

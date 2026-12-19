@@ -1739,13 +1739,11 @@ describe('project screen', () => {
     }
     expect(screen.queryByRole('button', { name: 'Expand Analysis' })).toBeNull()
     expect(
-      screen.getByRole('button', { name: 'Expand Manufacture' })
-    ).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Manufacture' }))
+      screen.queryByRole('button', { name: 'Expand Manufacture' })
+    ).toBeNull()
     expect(screen.queryByText(/is unavailable/)).toBeNull()
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Manufacture your design' })
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Show workspaces' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Manufacture' }))
     expect(router.state.location.search).toBe('?workspace=manufacture')
     router.dispose()
   })

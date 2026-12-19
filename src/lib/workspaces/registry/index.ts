@@ -34,7 +34,6 @@ import {
 import type { Workspace } from '@src/lib/workspaces/layout'
 import {
   designLayout,
-  manufactureShortcut,
   home,
   homePreview,
   statusBar,
@@ -69,7 +68,6 @@ function design(scope: Workspace['defaultScope']): WorkspaceCandidate {
       defaultScope: scope,
       defaultVersion: { global: 2, project: 7, file: 9 }[scope],
       layout: designLayout(scope),
-      optionalAreas: [manufactureShortcut(scope !== 'global')],
       fileRules:
         scope === 'file'
           ? [
@@ -154,7 +152,6 @@ export const presets: WorkspaceCandidate[] = [
       defaultScope: 'file',
       defaultVersion: 1,
       layout: designLayout('code'),
-      optionalAreas: [manufactureShortcut(true)],
     },
   },
   {

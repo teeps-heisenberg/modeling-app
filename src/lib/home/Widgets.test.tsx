@@ -183,11 +183,9 @@ it('places all four widgets under a single Welcome Area header', async () => {
   const user = userEvent.setup()
   await user.click(welcome.getByRole('button', { name: 'Show area types' }))
   expect(screen.getByRole('option', { name: 'Welcome Area' })).toBeVisible()
-  // The Manufacture shortcut can be placed independently of the Welcome widgets.
-  expect(screen.getByRole('option', { name: 'Manufacture' })).toBeVisible()
   expect(
     screen.queryByRole('option', {
-      name: /^(Design|Extend|Interface)$/,
+      name: /^(Design|Manufacture|Extend|Interface)$/,
     })
   ).toBeNull()
   await user.keyboard('{Escape}')
@@ -200,8 +198,8 @@ it('places all four widgets under a single Welcome Area header', async () => {
   ).toBeVisible()
 })
 
-it('withdraws and restores Manufacture in Homebase and Design with its plugin', async () => {
-  const { router, providers } = await setup()
+it('keeps Manufacture in Welcome while its plugin is installed without offering the old pane', async () => {
+  const { providers } = await setup()
   const user = userEvent.setup()
   async function checkChoices(hasManufacture: boolean) {
     const welcome = within(screen.getByRole('region', { name: 'Welcome Area' }))
@@ -210,24 +208,15 @@ it('withdraws and restores Manufacture in Homebase and Design with its plugin', 
     )
     await user.click(welcome.getByRole('button', { name: 'Show area types' }))
     expect(screen.queryByRole('option', { name: 'Analysis' })).toBeNull()
-    expect(!!screen.queryByRole('option', { name: 'Manufacture' })).toBe(
-      hasManufacture
-    )
+    expect(screen.queryByRole('option', { name: 'Manufacture' })).toBeNull()
     await user.keyboard('{Escape}')
   }
   await checkChoices(false)
   await act(() => registry.replace(providers, [manufacture]))
   await checkChoices(true)
-  await act(() => router.navigate('/home?workspace=design'))
-  click('Expand Manufacture')
-  expect(
-    await screen.findByRole('region', { name: 'Manufacture' })
-  ).toBeVisible()
   await act(() => registry.replace(providers, []))
-  expect(screen.queryByRole('region', { name: 'Manufacture' })).toBeNull()
+  await checkChoices(false)
   expect(screen.queryByText(/is unavailable/)).toBeNull()
-  await act(() => registry.replace(providers, [manufacture]))
-  expect(screen.getByRole('region', { name: 'Manufacture' })).toBeVisible()
 })
 
 it('offers a starting action in all four widgets and keeps Homebase open in its own Tab', async () => {
@@ -313,7 +302,7 @@ it('links the most recently modified accessible projects to their own project ro
   expect(links[0]).toHaveAttribute('href', '/project/one%2Ftwo')
 })
 
-it('opens the same Factory job from Design without starting a new quote', async () => {
+it('opens a Factory job from the Welcome widget without starting a new quote', async () => {
   const { router, providers } = await setup()
   await act(() =>
     registry.replace(providers, [
@@ -323,19 +312,11 @@ it('opens the same Factory job from Design without starting a new quote', async 
       ]),
     ])
   )
-  await act(() => router.navigate('/home?workspace=design'))
-  click('Expand Manufacture')
-  const pane = within(
-    await screen.findByRole('region', { name: 'Manufacture' })
-  )
-  const job = await pane.findByRole('button', { name: /Mount.*Awaiting quote/ })
-  expect(
-    pane.queryByRole('button', { name: 'Open Manufacture workspace' })
-  ).toBeNull()
-  expect(pane.getByRole('button', { name: 'Recent Jobs' })).toBeVisible()
-  expect(
-    pane.getByRole('button', { name: 'Manufacture your design' })
-  ).toBeVisible()
+  const widget = within(screen.getByRole('group', { name: 'Manufacture' }))
+  const job = await widget.findByRole('button', {
+    name: /Mount.*Awaiting quote/,
+  })
+  expect(widget.getByRole('button', { name: 'Recent Jobs' })).toBeVisible()
   fireEvent.click(job)
   expect(router.state.location.search).toBe(
     '?workspace=manufacture&job=part+%26+1'

@@ -135,6 +135,49 @@ describe('Workspace arrangements', () => {
     expect(tab.get()).toEqual(area('solo', 'global', emptyId))
   })
 
+  it.each([
+    area('shortcut', 'project', 'factory.make', true),
+    area('shortcut', 'global', 'home.manufacture'),
+  ])(
+    'retires $areaId without affecting other Factory panes or saved sizes',
+    (shortcut) => {
+      const history = area('history', 'global', 'factory.history', true)
+      const form = area('job', 'project', 'factory.part')
+      const stored = memory(
+        JSON.stringify({
+          version: 4,
+          statusBar: { start: [], end: [], hidden: [] },
+          removedAreas: [shortcut.areaId],
+          workspace: workspace.id,
+          defaultVersion: workspace.defaultVersion,
+          root: {
+            kind: 'split',
+            direction: 'horizontal',
+            id: 'custom',
+            sizes: [16, 23, 61],
+            children: [history, shortcut, form],
+          },
+        })
+      )
+      const open = () =>
+        createArrangement(workspace, undefined, stored, [
+          { id: 'factory.history', scope: 'global' },
+          { id: 'factory.part', scope: 'project' },
+          { id: 'manufacturing', scope: 'global' },
+        ])
+      const tab = open()
+      expect(tab.get()).toMatchObject({
+        children: [history, form],
+        sizes: [16, 61],
+      })
+      expect(tab.wasRemoved(shortcut.areaId)).toBe(false)
+      tab.set(form)
+      expect(open().get()).toEqual(form)
+      tab.reset({ ...workspace, layout: shortcut })
+      expect(open().get()).toEqual(area('shortcut', 'global', 'manufacturing'))
+    }
+  )
+
   const composer = area('home.composer', 'global')
 
   it('adds Recent Chats to a composer-only Home once, keeping the status bar and later edits', () => {

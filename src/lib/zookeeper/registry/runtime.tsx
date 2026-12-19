@@ -3,7 +3,6 @@ import {
   type ChatSelection,
   homeComposerPrompts,
 } from '@src/lib/zookeeper/registry/composer'
-import { waitFor } from 'xstate'
 import { observeService } from '@src/registry/inputs'
 import { syncProjectEdits } from '@src/lib/zookeeper/syncProjectEdits'
 import { editorsService } from '@src/lib/editors/registry/contract'
@@ -1429,35 +1428,6 @@ export const zookeeperRuntimeRegistryItem: Factory = defineFactory({
         return Promise.reject(error)
       }
     }
-    function openFileController(file: string) {
-      const controller = projectController.value ?? runtime.session.value
-      if (controller && controller.activeFilePath?.() === file)
-        return controller
-    }
-    function openFileStatus(file: string) {
-      const controller = openFileController(file)
-      if (!controller || controller.showManualConnect.value)
-        return 'unavailable'
-      const id = controller.currentConversationId.value
-      if (
-        controller.isClearingChat.value ||
-        controller.queue.value.length ||
-        (id &&
-          controller.conversationDetails.value.get(id)?.status === 'working')
-      )
-        return 'busy'
-      return 'ready'
-    }
-    function sendOpenPrompt(
-      controller: ZookeeperSessionController,
-      prompt: string,
-      attachments: File[] = []
-    ) {
-      home.setPaneOpen(true)
-      const mode = settingsInputs.settingsService.current.peek()?.current.peek()
-        .app.zookeeperMode
-      controller.sendOrQueue(prompt, mode?.project ?? mode?.user, attachments)
-    }
     const areaLibrary = computed(() => {
       return {
         [AreaType.Zookeeper]: {
@@ -1578,52 +1548,6 @@ export const zookeeperRuntimeRegistryItem: Factory = defineFactory({
           Component: ProjectDrawer,
         })),
         provide(zookeeperQuickPromptService, {
-          openFileStatus,
-          async requestFromOpenFile(file, prompt, attachments, signal) {
-            const controller = openFileController(file)
-            if (!controller || openFileStatus(file) !== 'ready')
-              return new Error(
-                'Zookeeper is not ready for this assembly. Check the project conversation and try again.'
-              )
-            signal.throwIfAborted()
-            const actor = controller.actor
-            const before = actor.getSnapshot().context
-            const count = before.conversation?.exchanges.length ?? 0
-            const conversationId = before.conversationId
-            sendOpenPrompt(controller, prompt, attachments)
-            let failure: Error | undefined
-            await waitFor(
-              actor,
-              ({ context }) => {
-                if (
-                  context.setupFailed ||
-                  (conversationId && context.conversationId !== conversationId)
-                ) {
-                  failure = new Error(
-                    'The Zookeeper conversation changed or disconnected.'
-                  )
-                  return true
-                }
-                const exchange = context.conversation?.exchanges
-                  .slice(count)
-                  .find(
-                    (item) =>
-                      item.request?.type === 'user' &&
-                      item.request.content === prompt
-                  )
-                const response = exchange?.responses.findLast(
-                  (item) => 'end_of_stream' in item || 'error' in item
-                )
-                if (response && 'error' in response)
-                  failure = new Error(response.error.detail)
-                return !!response
-              },
-              { signal, timeout: 300_000 }
-            )
-            if (failure) return failure
-            await controller.waitForProjectEdits()
-            return undefined
-          },
           attach(controller, session) {
             const current = { controller, opening: session }
             presentation.value = current

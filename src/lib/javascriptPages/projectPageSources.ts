@@ -1,4 +1,4 @@
-import { legacySources } from '@src/lib/assemblyInstructions/legacySources'
+import { legacySources } from '@src/lib/javascriptPages/legacySources'
 import { currentAssemblyGeometry } from '@src/lib/javascriptPages/currentAssembly'
 import type { FileEntry } from '@src/lib/project'
 import type { ZDSProject } from '@src/lib/projectSession/project'

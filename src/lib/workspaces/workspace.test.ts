@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { LayoutType, type Layout } from '@src/lib/layout/types'
 import {
   createArrangement,
+  emptyId,
   updateLayout,
   leaves,
   type Layout as WorkspaceLayout,
@@ -104,6 +105,36 @@ function memory(initial: string | null = null) {
   }
 }
 describe('Workspace arrangements', () => {
+  it('removes retired file panes without losing other pane weights or a temporarily missing plugin', () => {
+    const other = area('extra', 'file', 'other.plugin')
+    const editor = area('code', 'file', 'editors.code')
+    const retired = area('instructions', 'file', 'assembly-instructions.guide')
+    const stored = memory(
+      JSON.stringify({
+        version: 3,
+        workspace: workspace.id,
+        defaultVersion: workspace.defaultVersion,
+        root: {
+          kind: 'split',
+          direction: 'horizontal',
+          id: 'custom',
+          sizes: [31, 40, 29],
+          children: [other, retired, editor],
+        },
+      })
+    )
+    const tab = createArrangement(workspace, undefined, stored)
+    expect(tab.get()).toMatchObject({
+      children: [other, editor],
+      sizes: [31, 29],
+    })
+    tab.reset({
+      ...workspace,
+      layout: area('solo', 'file', 'assembly-instructions'),
+    })
+    expect(tab.get()).toEqual(area('solo', 'global', emptyId))
+  })
+
   const composer = area('home.composer', 'global')
 
   it('adds Recent Chats to a composer-only Home once, keeping the status bar and later edits', () => {

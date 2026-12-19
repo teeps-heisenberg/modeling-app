@@ -73,13 +73,6 @@ export const zookeeperQuickPromptService = service<{
     destination: { href: string; state: object },
     prompt: HomePrompt
   ) => Promise<boolean>
-  openFileStatus: (file: string) => 'ready' | 'busy' | 'unavailable'
-  requestFromOpenFile: (
-    file: string,
-    prompt: string,
-    attachments: File[],
-    signal: AbortSignal
-  ) => Promise<undefined | Error>
   openWithPrompt: (
     projectPath: string,
     prompt: string,

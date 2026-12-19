@@ -14,7 +14,7 @@ import * as Schema from 'effect/Schema'
 import {
   area as presetArea,
   designToolbar,
-  designTools,
+  manufactureShortcut,
   modeling,
   stackDesignFiles,
   withFiles,
@@ -299,24 +299,20 @@ function addLibraries(root: Layout): Layout {
   }
 }
 
-// Recognize the original sidebar even when the Analysis shortcut assigned
-// placement IDs or the legacy editor nested it under a single right toolbar.
+// Move Manufacture beside chat in the original Design sidebars.
 function upgradeDesignTools(root: Layout, version: number): Layout {
-  const items = leaves(root)
-  const addAnalysis =
-    version < 3 && !items.some((item) => item.areaId === 'analysis')
   const addMake =
-    version < 4 && !items.some((item) => item.areaId === 'factory.make')
+    version < 4 && !leaves(root).some((item) => item.areaId === 'factory.make')
 
   function columns(node: Layout): Layout[] | undefined {
     if (node.kind === 'area') {
-      if (addAnalysis && addMake && node.id === 'ttc' && node.areaId === 'ttc')
-        return [designTools(), node]
+      if (version < 3 && addMake && node.id === 'ttc' && node.areaId === 'ttc')
+        return [manufactureShortcut(), node]
       return
     }
     if (node.direction !== 'vertical') return
     if (
-      addAnalysis &&
+      version < 3 &&
       addMake &&
       node.id === 'right-toolbar' &&
       node.children.length === 2 &&
@@ -325,7 +321,7 @@ function upgradeDesignTools(root: Layout, version: number): Layout {
       node.children[1].kind === 'area' &&
       node.children[1].areaId === 'ttc'
     )
-      return [designTools(), node]
+      return [manufactureShortcut(), node]
     if (node.id === 'right-toolbar' && node.children.length === 1)
       return columns(node.children[0])
 
@@ -336,32 +332,15 @@ function upgradeDesignTools(root: Layout, version: number): Layout {
       make?.kind !== 'area'
     )
       return
-    if (node.children.length === 2 && addMake && make.areaId === 'ttc') {
-      return [
-        {
-          ...node,
-          sizes: [44, 14],
-          children: [analysis, presetArea('factory.make', 'project')],
-        },
-        make,
-      ]
-    }
+    if (node.children.length === 2 && addMake && make.areaId === 'ttc')
+      return [manufactureShortcut(), make]
     if (
-      node.children.length !== 3 ||
-      make.areaId !== 'factory.make' ||
-      chat?.kind !== 'area' ||
-      chat.areaId !== 'ttc'
+      node.children.length === 3 &&
+      make.areaId === 'factory.make' &&
+      chat?.kind === 'area' &&
+      chat.areaId === 'ttc'
     )
-      return
-    const sizes = node.sizes.slice(0, 2)
-    return [
-      {
-        ...node,
-        children: [analysis, make],
-        sizes: sizes.some(Boolean) ? sizes : [44, 14],
-      },
-      chat,
-    ]
+      return [make, chat]
   }
 
   function visit(node: Layout): Layout {
@@ -391,9 +370,8 @@ function upgradeDesignTools(root: Layout, version: number): Layout {
   return visit(root)
 }
 
-// Restore v4 layouts with the v5 browser and guide even when the current
-// project preset no longer includes the guide.
-function upgradeManufacture(root: Layout, scope: Scope): Layout {
+// Stack Libraries and Files in the original four-column Manufacture layout.
+function upgradeManufacture(root: Layout): Layout {
   if (
     root.kind !== 'split' ||
     root.id !== 'manufacture' ||
@@ -402,10 +380,6 @@ function upgradeManufacture(root: Layout, scope: Scope): Layout {
   )
     return root
   const [libraries, files, viewer, factory] = root.children
-  const guide =
-    scope === 'global'
-      ? presetArea('guide', 'global', 'assembly-guide.start')
-      : presetArea('guide', 'project', 'assembly-guide')
   if (
     libraries.kind !== 'area' ||
     libraries.areaId !== 'home.libraries' ||
@@ -413,13 +387,12 @@ function upgradeManufacture(root: Layout, scope: Scope): Layout {
     files.id !== 'files' ||
     (files.areaId !== 'files' && files.areaId !== 'factory.files') ||
     viewer.id !== 'viewer' ||
-    factory.id !== 'factory' ||
-    leaves(root).some((item) => item.areaId === guide.areaId)
+    factory.id !== 'factory'
   )
     return root
   return {
     ...root,
-    sizes: [20, 32, 23, 25],
+    sizes: [20, 32, 25],
     children: [
       {
         kind: 'split',
@@ -429,7 +402,6 @@ function upgradeManufacture(root: Layout, scope: Scope): Layout {
         children: [libraries, files],
       },
       viewer,
-      guide,
       factory,
     ],
   }
@@ -482,17 +454,29 @@ function upgradeInterfaceLayout(root: Layout, preset: Layout): Layout {
     : { ...preset, sizes: [main, sidebar] }
 }
 
+// Retire only these built-in types. Other missing plugins can come back.
+const retiredAreas = new Set([
+  'analysis',
+  'home.analysis',
+  'assembly-guide',
+  'assembly-guide.start',
+  'assembly-instructions',
+  'assembly-instructions.guide',
+])
+
 // The reference map reuses the Playground placement. Keep just one copy
 // when a saved layout also includes the old Recipes pane.
-function mergeApiPanes(root: Layout): Layout {
+function migrateAreas(root: Layout): Layout {
   const items = leaves(root)
   const legacy = items.filter((item) => item.areaId === 'api.recipes')
-  if (!legacy.length) return root
+  if (!legacy.length && !items.some((item) => retiredAreas.has(item.areaId)))
+    return root
   const reuse = items.some((item) => item.areaId === 'api.playground')
     ? undefined
     : legacy[0]
   function visit(node: Layout): Layout | undefined {
     if (node.kind === 'area') {
+      if (retiredAreas.has(node.areaId)) return
       if (node.areaId !== 'api.recipes') return node
       return node === reuse
         ? { ...node, areaId: 'api.playground', scope: 'global' }
@@ -515,7 +499,7 @@ function mergeApiPanes(root: Layout): Layout {
       sizes: sizes.some(Boolean) ? sizes : sizes.map(() => 1),
     }
   }
-  return visit(root) ?? root
+  return visit(root) ?? presetArea(root.id, 'global', emptyId)
 }
 
 export type Arrangement = ReturnType<typeof createArrangement>
@@ -586,9 +570,7 @@ export function createArrangement(
         restored &&
         validLayout(restored, workspace.defaultScope)
       ) {
-        let updated = upgradeFactory
-          ? upgradeManufacture(restored, workspace.defaultScope)
-          : restored
+        let updated = upgradeFactory ? upgradeManufacture(restored) : restored
         if (
           previousHome &&
           restored.kind === 'area' &&
@@ -616,7 +598,7 @@ export function createArrangement(
         if (parsed.version === 4) {
           statusBar = parsed.statusBar
           for (const areaId of parsed.removedAreas ?? [])
-            removedAreas.add(areaId)
+            if (!retiredAreas.has(areaId)) removedAreas.add(areaId)
           if (parsed.removedComposer) removedAreas.add('ttc')
           for (const id of parsed.manualCollapses ?? []) manualCollapses.add(id)
         }
@@ -632,7 +614,7 @@ export function createArrangement(
   } catch {
     writable = false
   }
-  layout = mergeApiPanes(layout)
+  layout = migrateAreas(layout)
   let saved = layout
 
   const current = signal<Snapshot>({
@@ -915,7 +897,7 @@ export function createArrangement(
     },
     reset: (definition: Workspace) =>
       record({
-        root: mergeApiPanes(structuredClone(definition.layout)),
+        root: migrateAreas(structuredClone(definition.layout)),
         statusBar: definition.statusBar ?? emptyStatus,
       }),
   }
